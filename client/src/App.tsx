@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { api, type ApiResponse } from "./api";
+import { SessionButton } from "./SessionButton";
 import linuxdoIcon from "./assets/linuxdo.png";
 import v2exIcon from "./assets/v2ex.jpg";
 import nodeseekIcon from "./assets/nodeseek.png";
@@ -480,6 +481,7 @@ function SettingsPanel({ onToast }: { onToast: (t: { ok: boolean; text: string }
         <p className="mt-3 text-xs text-[var(--dim)]">{settings.isError ? "读取设置失败" : "加载中…"}</p>
       ) : (
         <div className="mt-3 space-y-3">
+          {s.pushProvider === "pushdeer" && <p className="text-xs text-[var(--dim)]">当前使用 PushDeer（环境变量配置）。{s.pushdeer.set ? "PushKey 已配置" : "尚未填写 PUSHDEER_KEY"}；息知配置不会参与推送。</p>}
           {KEY_FIELDS.map((f) => {
             const st = s[f.stat];
             const draft = drafts[f.field] ?? "";
@@ -869,7 +871,7 @@ export function App() {
   const testPush = useMutation({
     mutationFn: () => api.sendTestPush({}),
     onSuccess: (data) =>
-      setToast({ ok: data.ok, text: data.ok ? "测试推送已发送，请查看微信" : data.message }),
+      setToast({ ok: data.ok, text: data.ok ? "测试推送已发送，请查看推送客户端" : data.message }),
     onError: () => setToast({ ok: false, text: "测试推送发送失败，请稍后再试" }),
   });
 
@@ -1053,12 +1055,13 @@ export function App() {
         <header className="pt-6">
           <div className="flex items-center justify-between gap-3">
             <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)] sm:text-3xl">每日优惠情报</h1>
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex flex-wrap justify-end gap-1.5">
+              <SessionButton />
               <button
                 type="button"
                 disabled={testPush.isPending}
                 onClick={() => testPush.mutate()}
-                title="发送一条微信测试推送"
+                title="通过已配置的 PushDeer 或息知发送测试推送"
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium text-[var(--dim)] transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--text)] disabled:pointer-events-none disabled:opacity-50"
               >
                 {testPush.isPending && <Spinner />}
@@ -1096,7 +1099,7 @@ export function App() {
 
           <p className="mt-2 text-sm text-[var(--dim)]">
             {!hasRun || stats == null ? (
-              refreshing ? "首次抓取中，约需十几秒…" : "尚未抓取 · 点「立即刷新」获取最新优惠"
+              refreshing ? "首次抓取中，耗时取决于来源响应和 AI 评分…" : "尚未抓取 · 点「立即刷新」获取最新优惠"
             ) : (
               <>
                 更新于 {fmtTime(stats.lastRunAt!)} · {stats.okSources}/{stats.totalSources} 来源正常 · 在架 {stats.onShelf} 条 ·{" "}

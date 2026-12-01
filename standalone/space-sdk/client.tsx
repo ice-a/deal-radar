@@ -20,6 +20,10 @@ export function createActionClient<A extends AnyActions>(): ActionClient<A> {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ action, args }),
         });
+        if (res.status === 401) {
+          window.location.replace("/login");
+          throw new Error("会话已过期，请重新验证密码");
+        }
         const body = await res.json();
         if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
         return body;

@@ -1,12 +1,13 @@
 # Deal Radar · 每日优惠情报
 
-多来源羊毛 / 优惠聚合：自动从 V2EX、NodeSeek、LINUX DO、小众软件及 X（Twitter）AI/羊毛博主主页等 7 个来源抓取最新优惠，**AI 打价值分、自动分类、生成排行榜**，值得看的新优惠通过微信推送给你。
+多来源羊毛 / 优惠聚合：自动从 V2EX、NodeSeek、LINUX DO、小众软件、LowEndBox、LowEndTalk、VPS GO、GamerPower 及 X（Twitter）AI/羊毛博主主页等 11 个来源抓取最新优惠，**AI 打价值分、自动分类、生成排行榜**，值得看的新优惠通过自建 PushDeer 或息知推送给你。
 
-- 🗂 聚合 7 个来源（含 X 上 Tibo Codex 负责人、OpenCode CEO/创始人、OpenRouter 等博主主页监听），去重，只保留近 7 天，按发布时间排序
+- 🗂 聚合 11 个来源（含 VPS 优惠、免费游戏和 X 博主监听），去重，只保留近 7 天，按发布时间排序
+- 🔐 生产环境密码验证，密码从 `ACCESS_PASSWORD` 环境变量读取；页面、静态资源和 API 均受保护
 - 🤖 AI 价值评分（0~100）+ AI 分类（13 类，含「X 博主」），「AI 排行榜」一眼看出最值的羊毛
 - 🔎 搜索、按来源 / 类别筛选，讨论帖和交易帖默认隐藏
 - ✅ 标记已领、收藏，刷新不会覆盖
-- 📮 微信推送：只推高价值的，不重复，夜间静默，可按网站选择推哪些
+- 📮 消息推送：支持自建 PushDeer / 息知，只推高价值的，不重复，夜间静默，可按网站选择推哪些
 - 🪶 单进程 + SQLite，一条命令跑起来；AI 和推送都可选、都用免费服务
 
 ---
@@ -28,11 +29,11 @@ powershell -c "irm bun.sh/install.ps1 | iex"
 git clone https://github.com/yuqtai/deal-radar.git
 cd deal-radar
 bun install
-cp .env.example .env      # 可选：填入推送 / AI 的 Key，不填也能跑
+cp .env.example .env      # 填写至少 12 位 ACCESS_PASSWORD；推送 / AI Key 可选
 bun run start
 ```
 
-打开 <http://localhost:3000> ，首次打开会自动抓取一轮（十几秒）。之后每 2 小时自动刷新，也可以点「立即刷新」。
+打开 <http://localhost:3000>，验证密码后会自动抓取一轮；耗时取决于来源响应和 AI 评分。之后每 2 小时自动刷新，也可以点「立即刷新」。
 
 > **最省事的配置方式**：打开页面，点右上角「设置」，把息知 / OpenRouter / Jina 的 Key 粘进去保存即可，立即生效、无需重启。密钥只保存在服务端，页面上只显示末 4 位。（`.env` 里也能填；两边都填时，重启后以 `.env` 为准。）
 >
@@ -40,12 +41,18 @@ bun run start
 
 ### 用 Docker 部署（服务器长期运行）
 
+腾讯云新加坡 1 核 1 GiB Ubuntu 的完整步骤见 [Ubuntu 部署说明](deploy/ubuntu.md)，包含环境变量填写、自建 PushDeer 接入与验证、SSH 隧道、可选 HTTPS、安全组、备份和升级。
+
 ```bash
-cp .env.example .env      # 按需填写
-docker compose up -d --build
+cp .env.example .env      # 必须填写至少 12 位 ACCESS_PASSWORD
+chmod 600 .env
+sudo mkdir -p data
+sudo chown -R 1000:1000 data
+sudo chmod 700 data
+sudo docker compose up -d --build
 ```
 
-数据保存在 `./data/`，升级时 `git pull && docker compose up -d --build` 即可，数据不丢。
+默认端口仅绑定到服务器的 `127.0.0.1:3000`，通过 SSH 隧道访问；有域名时可使用 `docker-compose.https.yml` 启用 Caddy HTTPS。数据保存在 `./data/`，升级时保留该目录。容器内存上限为 512 MiB，采集默认使用 3 路来源并发，避免同时抓取所有渠道。
 
 ### 部署到 Muse（交给 AI 一键部署）
 
@@ -75,7 +82,7 @@ docker compose up -d --build
 4. space.json 保持原样。它已经声明了 runtime=typescript、entry=client/dist/index.html，以及每 2 小时调用 refreshDeals 的托管定时任务（managedCronJobs）。如果当前平台要求的 platformVersion 不同，按平台要求更新。
 5. 数据库：按文件名顺序应用 drizzle/ 下的全部迁移（0001 到 0007，drizzle/meta/_journal.json 里有登记）。不要跳过，也不要修改已有迁移。
 6. 运行 bun install、bun run typecheck、bun run build，确认全部通过。如果类型检查报错，先确认是不是 SDK 版本的类型差异，修复时不要改动业务逻辑（抓取、分类、AI 评分、推送规则）。
-7. 部署 Space，打开页面。数据库为空时页面会自动抓取一轮，确认 6 个来源能显示状态、列表有数据。
+7. 部署 Space，打开页面。数据库为空时页面会自动抓取一轮，确认 11 个来源能显示状态、列表有数据。
 
 ## 可选：开启 AI 评分和微信推送
 服务端只从数据库 app_settings 表读取密钥，永远不下发给前端。部署完成后问我要以下 Key，拿到后写入 app_settings 表；我没提供的就跳过，项目会自动关闭对应功能。
@@ -103,10 +110,17 @@ docker compose up -d --build
 
 ## 配置
 
-所有配置都写在根目录 `.env`（参考 [`.env.example`](.env.example)），**全部可选**：
+配置写在根目录 `.env`（参考 [`.env.example`](.env.example)）。**独立运行的生产环境必须设置 `ACCESS_PASSWORD`，其他功能配置可选**；Muse 托管环境使用平台自己的访问控制。
 
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
+| `ACCESS_PASSWORD` | 生产环境访问密码，12～1024 个字符；只在环境变量中保存 | 必填 |
+| `PUSHDEER_ENDPOINT` | 自建 PushDeer 的 API 根地址或完整 `/message/push` 地址，与下项同时填写 | 空 |
+| `PUSHDEER_KEY` | PushDeer 客户端创建的 PushKey；配置后优先使用 PushDeer，`XIZHI_KEY` 可留空 | 空 |
+| `AUTH_COOKIE_SECURE` | HTTPS 部署时设为 `true`，HTTP 隧道访问时为 `false` | `false` |
+| `APP_ORIGIN` | 固定外部访问来源，例如 `https://deals.example.com`；隧道访问留空 | 空 |
+| `DOMAIN` | 可选 Caddy HTTPS 部署使用的域名 | 空 |
+| `FETCH_CONCURRENCY` | 同时采集的来源数，1～8；X 账号内部最多 2 路 | `3` |
 | `XIZHI_KEY` | 息知微信推送 Key（开启推送） | 空 |
 | `OPENROUTER_API_KEY` | OpenRouter Key（开启 AI 评分 / 分类 / 排行榜） | 空 |
 | `OPENROUTER_MODEL` | AI 模型（任意 OpenRouter 对话模型） | `baidu/ernie-5.5-flash-preview:free` |
@@ -120,7 +134,36 @@ docker compose up -d --build
 | `JINA_API_KEY` | Jina Reader Key，LINUX DO / X 博主监听被限流（HTTP 429）时配置，[免费申请](https://jina.ai/reader) | 空 |
 | `X_ACCOUNTS` | 监听的 X（Twitter）博主名单（逗号分隔 `用户名:备注`），也可直接在页面「设置」中修改 | 内置 Tibo、Dax、OpenCode、Jay V、OpenRouter、Logan |
 
-修改 `.env` 后重启服务生效。启动时 Key 会写入数据库 `app_settings` 表，服务端只从那里读取，**永远不会发到前端**。
+修改 `.env` 后，直接运行 Bun 的用户重启进程即可；Docker 用户需执行 `docker compose up -d --force-recreate deals`。息知、AI 和 Jina Key 会在启动时写入数据库 `app_settings` 表，服务端只从那里读取，**永远不会发到前端**。`ACCESS_PASSWORD` 不写入数据库，重启会清除现有登录状态。
+
+PushDeer 配置仅从服务端环境变量读取，不写入数据库。自建用户填写 `PUSHDEER_ENDPOINT` 和 `PUSHDEER_KEY`，例如地址为 `https://push.example.com/message/push`。两项中任意一项非空即选择 PushDeer；配置不完整或发送失败会报错，不会切换到息知或把 Key 发往官方服务。页面「测试推送」与自动优惠通知使用同一通道。PushDeer 客户端需连接同一个自建服务并注册设备。
+
+### 已有自建 PushDeer 的配置
+
+先更新 Deal Radar 代码，再编辑项目根目录中现有的 `.env`，不要覆盖已有密码和其他 Key：
+
+```dotenv
+PUSHDEER_ENDPOINT=https://你的推送域名/message/push
+PUSHDEER_KEY=替换成你的PushKey
+XIZHI_KEY=
+PUSH_QUIET_HOURS=23-8
+```
+
+`PUSHDEER_ENDPOINT` 填推送服务地址，不是 Deal Radar 页面地址。不同 Docker 容器之间不能用 `127.0.0.1` 互相访问，应使用容器可达的域名或共享网络服务名。PushKey 留在服务器环境变量中，不需要发到聊天中。
+
+基础 Docker 部署更新代码和配置后执行：
+
+```bash
+sudo docker compose up -d --build --force-recreate
+```
+
+使用 Caddy HTTPS 附加配置时执行：
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build --force-recreate
+```
+
+登录页面后，打开「设置」确认当前使用 PushDeer，再点「测试推送」，在客户端确认收到通知。完整环境变量示例和排错步骤见 [Ubuntu 部署说明](deploy/ubuntu.md)。
 
 ### 获取微信推送 Key（息知，免费）
 
@@ -146,6 +189,10 @@ docker compose up -d --build
 | 小众软件 | RSS `https://www.appinn.com/feed/` |
 | 果核剥壳 | RSS `https://www.ghxi.com/feed` |
 | 异次元软件世界 | RSS `https://www.iplaysoft.com/feed` |
+| LowEndBox | RSS `https://lowendbox.com/feed/`，海外 VPS / 主机优惠 |
+| LowEndTalk 优惠 | RSS `https://lowendtalk.com/categories/offers/feed.rss`，主机社区优惠区 |
+| VPS GO | RSS `https://www.vpsgo.com/feed/`，中文 VPS / 云服务优惠 |
+| GamerPower 免费游戏 | API `https://www.gamerpower.com/api/giveaways?type=game`，只收录进行中的游戏本体赠送；不含 DLC 和道具 |
 | LINUX DO 福利羊毛 | 直连会被 Cloudflare 拦截（403），改走 [Jina Reader](https://jina.ai/reader) 代理 `https://r.jina.ai/https://linux.do/c/welfare/36.rss`，并带请求头 `X-Return-Format: html` 让它原样返回 RSS，这样能拿到正文摘要 |
 | X 博主监听 | 监听 X（Twitter）AI 博主与羊毛博主主页（默认含 `@thsottiaux` Tibo Codex 负责人、`@thdxr` OpenCode 创始人、`@opencode` 官方、`@jayair` OpenCode CEO、`@OpenRouter`、`@OfficialLoganK`），经 Jina Reader 渲染 `<article>` + Twitter Syndication 双通道抓取，自动识别「额度重置」「限免福利」「优惠福利」与「AI 动态」并过滤日常水帖；可在页面「设置」自定义监听名单 |
 

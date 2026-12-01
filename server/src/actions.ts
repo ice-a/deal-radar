@@ -14,6 +14,8 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "./schema";
+import { mapConcurrent } from "./concurrency";
+import { pushdeerConfigured, sendPushDeer } from "./pushdeer";
 import {
   DEFAULT_DECISION_ENDPOINT,
   DEFAULT_DECISION_MODEL,
@@ -36,7 +38,7 @@ interface RawDeal {
 interface SourceDef {
   key: string;
   name: string;
-  kind: "rss" | "jina" | "x";
+  kind: "rss" | "jina" | "x" | "gamerpower";
   url: string;
   headers?: Record<string, string>;
 }
@@ -92,12 +94,16 @@ export function formatXAccounts(accounts: XAccount[]): string {
   return accounts.map((a) => `${a.handle}:${a.label}`).join(", ");
 }
 
-const SOURCES: SourceDef[] = [
+export const SOURCES: SourceDef[] = [
   { key: "v2ex", name: "V2EX 推广", kind: "rss", url: "https://www.v2ex.com/feed/promotions.xml" },
   { key: "nodeseek", name: "NodeSeek", kind: "rss", url: "https://rss.nodeseek.com/" },
   { key: "appinn", name: "小众软件", kind: "rss", url: "https://www.appinn.com/feed/" },
   { key: "ghxi", name: "果核剥壳", kind: "rss", url: "https://www.ghxi.com/feed" },
   { key: "iplaysoft", name: "异次元软件世界", kind: "rss", url: "https://www.iplaysoft.com/feed" },
+  { key: "lowendbox", name: "LowEndBox", kind: "rss", url: "https://lowendbox.com/feed/" },
+  { key: "lowendtalk", name: "LowEndTalk 优惠", kind: "rss", url: "https://lowendtalk.com/categories/offers/feed.rss" },
+  { key: "vpsgo", name: "VPS GO", kind: "rss", url: "https://www.vpsgo.com/feed/" },
+  { key: "gamerpower", name: "GamerPower 免费游戏", kind: "gamerpower", url: "https://www.gamerpower.com/api/giveaways?type=game" },
   {
     key: "linuxdo",
     name: "LINUX DO 福利羊毛",
@@ -118,6 +124,8 @@ const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 const PER_SOURCE_CAP = 40;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const concurrencyEnv = Number(process.env.FETCH_CONCURRENCY ?? 3);
+const FETCH_CONCURRENCY = Number.isInteger(concurrencyEnv) && concurrencyEnv >= 1 && concurrencyEnv <= 8 ? concurrencyEnv : 3;
 
 // ---------- 息知微信推送（服务端 only，Key 永不下发前端） ----------
 // Key 只存服务端 app_settings 表（key=xizhi_key），永不写死进源码、
@@ -470,11 +478,16 @@ function parseXizhiBody(text: string): XizhiResult {
 }
 
 async function sendXizhiPush(ctx: Ctx, title: string, content: string): Promise<XizhiResult> {
+  if (pushdeerConfigured()) {
+    const result = await sendPushDeer(title, content);
+    await recordPushResult(ctx, result.ok, result.message);
+    return result;
+  }
   const key = await getXizhiKey(ctx);
   if (!key) {
     const result: XizhiResult = {
       ok: false,
-      message: "未配置推送 Key：在 .env 中填写 XIZHI_KEY 后重启服务",
+      message: "未配置推送：填写 PUSHDEER_ENDPOINT + PUSHDEER_KEY，或 XIZHI_KEY",
     };
     console.error(`[xizhi] push skipped: ${result.message}`);
     await recordPushResult(ctx, false, result.message);
@@ -597,7 +610,26 @@ async function fetchText(url: string, extraHeaders?: Record<string, string>): Pr
       redirect: "follow",
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = await res.text();
+    // Bound upstream payloads so a broken feed cannot exhaust a small host.
+    const maxBytes = 4 * 1024 * 1024;
+    if (Number(res.headers.get("content-length")) > maxBytes) {
+      await res.body?.cancel();
+      throw new Error("订阅内容超过 4 MiB 限制");
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error("返回内容为空");
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) { await reader.cancel(); throw new Error("订阅内容超过 4 MiB 限制"); }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    const body = Buffer.concat(chunks).toString("utf8");
     if (!body.trim()) throw new Error("返回内容为空");
     return body;
   } finally {
@@ -755,12 +787,14 @@ function sourceKeyFromSourceName(name: string): string {
 // AI 排在会员订阅之前，AI 会员/订阅类帖子归 AI 相关。
 export function classify(sourceKey: string, title: string, summary: string): Category {
   if (sourceKey === "x") return "X 博主";
+  if (sourceKey === "gamerpower") return "游戏";
   const t = `${title} ${summary}`;
   const tt = title.trim();
   if (/^[【\[]?\s*(出|收|求|转)[】\]\s]|^\d+\s*(出|收)|^(大降价|低价|亏本|白菜价)?出(?!门|现|发|行|来|了|品|圈|游|国|租)\S|^收\s*\d|出售|收购|求购|转让|拼车|【收|【出/.test(tt)) return "交易/求购";
   if (/[吗呢?？]\s*$|^(请问|求推荐|求助|有没有|有人|怎么|为什么|为啥)/.test(tt)) return "讨论/资讯";
   if (/喜加一|steam|epic|gog|游戏本体|免费游戏/i.test(t) || /游戏/.test(title)) return "游戏";
   if (isAiRelated(t)) return "AI 相关";
+  if (["lowendbox", "lowendtalk", "vpsgo"].includes(sourceKey)) return "VPS/云服务";
   if (/代理\s*ip|住宅\s*ip|家宽|机场|vpn|socks5|加速器|动态\s*ip|静态\s*ip/i.test(t)) return "代理/机场";
   if (/vps|服务器|云主机|独服|独立服务器|cdn|域名|带宽|\d+\s*[GT]B?\s*(硬盘|流量|内存)|\d+M\s*\d+G/i.test(t)) return "VPS/云服务";
   if (/会员|订阅|vip|pro版|高级版|网盘会员|svip/i.test(t)) return "会员订阅";
@@ -783,7 +817,7 @@ const NON_DEAL_CATEGORIES = new Set(["交易/求购", "讨论/资讯"]);
 
 // ---------- RSS / Atom 解析 ----------
 
-function parseFeed(xml: string, source: SourceDef, now: number): RawDeal[] {
+export function parseFeed(xml: string, source: SourceDef, now: number): RawDeal[] {
   const blocks =
     xml.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/g) ??
     xml.match(/<entry(?:\s[^>]*)?>[\s\S]*?<\/entry>/g) ??
@@ -817,6 +851,33 @@ function parseFeed(xml: string, source: SourceDef, now: number): RawDeal[] {
       expiresAt: extractExpiry(`${title} ${summary}`, publishedAt ?? now),
       category: classify(source.key, title, summary),
     });
+    if (out.length >= PER_SOURCE_CAP) break;
+  }
+  return out;
+}
+
+// GamerPower supplies timestamps without offsets. Use UTC consistently across
+// deployments; upstream does not declare a timezone, so do not infer expiry.
+export function parseGameGiveaways(text: string): RawDeal[] {
+  const payload: unknown = JSON.parse(text);
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const empty = payload as Record<string, unknown>;
+    if (empty.status === 0 && typeof empty.status_message === "string" && /no active giveaways/i.test(empty.status_message)) return [];
+  }
+  if (!Array.isArray(payload)) throw new Error("免费游戏接口返回格式无效");
+  const out: RawDeal[] = [];
+  for (const item of payload) {
+    if (!item || typeof item !== "object") continue;
+    const v = item as Record<string, unknown>;
+    if (v.status !== "Active" || v.type !== "Game" || typeof v.title !== "string" || !v.title.trim()) continue;
+    const link = typeof v.gamerpower_url === "string" ? v.gamerpower_url : "";
+    try { const u = new URL(link); if (u.protocol !== "https:" || u.hostname !== "www.gamerpower.com") continue; }
+    catch { continue; }
+    const date = typeof v.published_date === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v.published_date)
+      ? Date.parse(v.published_date.replace(" ", "T") + "Z") : NaN;
+    const description = typeof v.description === "string" ? stripHtml(v.description) : "";
+    const platforms = typeof v.platforms === "string" ? v.platforms : "";
+    out.push({ title: truncate(stripHtml(v.title), 120), link, summary: truncate([platforms, description].filter(Boolean).join(" · "), 110), publishedAt: Number.isFinite(date) ? date : null, expiresAt: null, category: "游戏" });
     if (out.length >= PER_SOURCE_CAP) break;
   }
   return out;
@@ -1122,8 +1183,8 @@ async function fetchXBloggers(
   jinaKey: string,
   now: number,
 ): Promise<{ items: RawDeal[]; error: string | null }> {
-  const settled = await Promise.all(
-    accounts.map(async (acc) => {
+  const settled = await mapConcurrent(
+    accounts, Math.min(FETCH_CONCURRENCY, 2), async (acc) => {
       try {
         const items = await fetchSingleXAccount(acc, source, jinaKey, now);
         return { acc, items, err: null as string | null };
@@ -1134,7 +1195,7 @@ async function fetchXBloggers(
           err: e instanceof Error ? e.message : String(e),
         };
       }
-    }),
+    },
   );
   const seen = new Set<string>();
   const allItems: RawDeal[] = [];
@@ -1200,6 +1261,8 @@ const setDealStateResponse = z.object({ ok: z.literal(true) });
 
 const keyStatus = z.object({ set: z.boolean(), tail: z.string(), fromEnv: z.boolean() });
 const settingsResponse = z.object({
+  pushProvider: z.enum(["pushdeer", "xizhi", "none"]),
+  pushdeer: keyStatus,
   xizhi: keyStatus,
   openrouter: keyStatus,
   decision: keyStatus,
@@ -1222,6 +1285,8 @@ async function readSettings(ctx: Ctx): Promise<z.infer<typeof settingsResponse>>
     return { set: v !== "", tail: v.length > 8 ? v.slice(-4) : "", fromEnv: envManaged.has(k) };
   };
   return {
+    pushProvider: pushdeerConfigured() ? "pushdeer" : map.get(XIZHI_KEY_SETTING) ? "xizhi" : "none",
+    pushdeer: { set: Boolean(process.env.PUSHDEER_KEY?.trim()), tail: (process.env.PUSHDEER_KEY?.trim().length ?? 0) > 8 ? process.env.PUSHDEER_KEY!.trim().slice(-4) : "", fromEnv: pushdeerConfigured() },
     xizhi: st(XIZHI_KEY_SETTING),
     openrouter: st("openrouter_key"),
     decision: st("decision_key"),
@@ -1351,8 +1416,8 @@ export const Actions = {
       if (!runRow) throw new Error("refreshDeals: run insert failed");
 
       const [jinaKey, xAccounts] = await Promise.all([getJinaKey(ctx), getXAccounts(ctx)]);
-      const results = await Promise.all(
-        SOURCES.map(async (s) => {
+      const results = await mapConcurrent(
+        SOURCES, FETCH_CONCURRENCY, async (s) => {
           try {
             if (s.kind === "x") {
               const { items, error } = await fetchXBloggers(s, xAccounts, jinaKey, startedAt);
@@ -1363,11 +1428,11 @@ export const Actions = {
             const text = await fetchWithRetry(s.url, headers);
             // jina：优先按原始 RSS XML 解析（带摘要），不是 XML 时退回 Markdown 解析
             const looksXml = /<(rss|feed)[\s>]/.test(text.slice(0, 2000));
-            const items =
+            const items = s.kind === "gamerpower" ? parseGameGiveaways(text) :
               s.kind === "jina" && !looksXml
                 ? parseJinaMarkdown(text, s, startedAt)
                 : parseFeed(text, s, startedAt);
-            if (items.length === 0) {
+            if (items.length === 0 && s.kind !== "gamerpower") {
               return { source: s, items, error: "未能抓取：订阅源无条目" as string | null };
             }
             return { source: s, items, error: null as string | null };
@@ -1378,7 +1443,7 @@ export const Actions = {
               error: `未能抓取（${e instanceof Error ? e.message : String(e)}）`,
             };
           }
-        }),
+        },
       );
 
       const existing = await db.select({ link: schema.deals.link }).from(schema.deals);
@@ -1715,7 +1780,7 @@ export const Actions = {
   }),
 
   sendTestPush: defineAction({
-    description: "发送一条息知微信测试推送，验证推送链路是否接通；不返回任何密钥信息。",
+    description: "通过当前配置的 PushDeer 或息知发送测试推送，不返回任何密钥信息。",
     request: z.object({}),
     response: testPushResponse,
     async handler(ctx): Promise<z.infer<typeof testPushResponse>> {

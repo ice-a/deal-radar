@@ -3,12 +3,26 @@ services:
     build: .
     container_name: deal-radar
     restart: unless-stopped
+    init: true
+    mem_limit: 512m
+    cpus: 0.85
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     env_file:
-      - path: .env
-        required: false
+      - .env
     environment:
       DATA_DIR: /app/data
+      HOST: 0.0.0.0
+      PORT: 3000
+      TZ: Asia/Shanghai
+      ACCESS_PASSWORD: ${ACCESS_PASSWORD:?请在 .env 中设置至少 12 位的访问密码}
     volumes:
       - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
