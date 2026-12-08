@@ -11,8 +11,11 @@ export function createAuth(env: Record<string, string | undefined> = process.env
     throw new Error("生产环境必须配置至少 12 位的 ACCESS_PASSWORD");
   }
   const enabled = password.length > 0;
-  const secure = env.AUTH_COOKIE_SECURE === "true";
   const origin = env.APP_ORIGIN ? new URL(env.APP_ORIGIN).origin : null;
+  const secureSettingConfigured = env.AUTH_COOKIE_SECURE !== undefined && env.AUTH_COOKIE_SECURE !== "";
+  const configuredSecure = secureSettingConfigured
+    ? env.AUTH_COOKIE_SECURE === "true"
+    : origin?.startsWith("https://") === true;
   const key = randomBytes(32);
   const passwordHash = createHash("sha256").update(password).digest();
   const attempts = new Map<string, { count: number; until: number }>();
@@ -36,13 +39,24 @@ export function createAuth(env: Record<string, string | undefined> = process.env
     const actual = Buffer.from(signature);
     return actual.length === expected.length && timingSafeEqual(actual, expected);
   }
-  const cookie = (token: string, ttl: number) => `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${ttl}${secure ? "; Secure" : ""}`;
+  function proxyOrigin(req: Request): string | null {
+    const proto = req.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim().toLowerCase();
+    const host = req.headers.get("x-forwarded-host")?.split(",", 1)[0]?.trim();
+    if ((proto !== "http" && proto !== "https") || !host || /[,\s/@?#]/.test(host)) return null;
+    try { return new URL(`${proto}://${host}`).origin; }
+    catch { return null; }
+  }
+  const cookie = (token: string, ttl: number, req?: Request) => {
+    const requestSecure = req != null && (proxyOrigin(req)?.startsWith("https://") === true || new URL(req.url).protocol === "https:");
+    const secure = secureSettingConfigured ? configuredSecure : origin ? configuredSecure : requestSecure;
+    return `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${ttl}${secure ? "; Secure" : ""}`;
+  };
   function sameOrigin(req: Request) {
     if (!enabled) return true;
     if (req.headers.get("sec-fetch-site") === "cross-site") return false;
-    return req.headers.get("origin") === (origin ?? new URL(req.url).origin);
+    return req.headers.get("origin") === (origin ?? proxyOrigin(req) ?? new URL(req.url).origin);
   }
-  function login(candidate: string, ip: string): { status: number; cookie?: string; retryAfter?: number } {
+  function login(candidate: string, ip: string, req?: Request): { status: number; cookie?: string; retryAfter?: number } {
     prune();
     const entry = attempts.get(ip);
     if (entry && entry.count >= 10) return { status: 429, retryAfter: Math.ceil((entry.until - now()) / 1000) };
@@ -55,7 +69,7 @@ export function createAuth(env: Record<string, string | undefined> = process.env
     }
     attempts.delete(ip);
     const value = `${now() + TTL_SECONDS * 1000}.${randomBytes(24).toString("base64url")}`;
-    return { status: 200, cookie: cookie(`${value}.${sign(value)}`, TTL_SECONDS) };
+    return { status: 200, cookie: cookie(`${value}.${sign(value)}`, TTL_SECONDS, req) };
   }
   function logout(req: Request) {
     prune();
@@ -64,7 +78,7 @@ export function createAuth(env: Record<string, string | undefined> = process.env
       if (revoked.size >= 4096) { randomBytes(32).copy(key); revoked.clear(); }
       else revoked.set(tokenOf(req), Number(tokenOf(req).split(".")[0]));
     }
-    return cookie("", 0);
+    return cookie("", 0, req);
   }
   return { enabled, authenticated, sameOrigin, login, logout };
 }

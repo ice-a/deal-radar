@@ -6,10 +6,10 @@
 
 **反馈问题（Bug）请包含：**
 
-- 运行方式：`bun run start` / `bun run dev` / Docker
+- 运行方式：`bun run start` / `bun run dev`
 - 环境：操作系统、Bun 版本（`bun --version`）
 - 复现步骤与预期结果 / 实际结果
-- 相关的服务端日志（启动终端里的输出，或 `docker compose logs`）
+- 相关的服务端日志（启动终端里的输出）
 - 如涉及某个来源抓取失败，注明来源名称与页面上显示的错误信息
 
 **功能建议请说明：**

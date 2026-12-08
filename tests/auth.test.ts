@@ -4,6 +4,38 @@ import { createAuth } from "../standalone/auth";
 const password = "a-long-test-password";
 const request = (cookie = "") => new Request("https://deals.example/actions", { headers: { cookie } });
 describe("password access control", () => {
+  test("compares dotenv values literally, including special characters", () => {
+    const exactPassword = "a-long-password-with-$-#-equals=12";
+    const auth = createAuth({ ACCESS_PASSWORD: exactPassword });
+    expect(auth.login(exactPassword, "peer").status).toBe(200);
+    expect(auth.login(`${exactPassword} `, "peer").status).toBe(401);
+  });
+  test("infers secure cookies from APP_ORIGIN without an extra setting", () => {
+    const https = createAuth({ ACCESS_PASSWORD: password, APP_ORIGIN: "https://deals.example" });
+    expect(https.login(password, "peer").cookie).toContain("; Secure");
+    const local = createAuth({ ACCESS_PASSWORD: password });
+    expect(local.login(password, "peer").cookie).not.toContain("; Secure");
+    const explicit = createAuth({ ACCESS_PASSWORD: password, APP_ORIGIN: "https://deals.example", AUTH_COOKIE_SECURE: "false" });
+    expect(explicit.login(password, "peer").cookie).not.toContain("; Secure");
+  });
+  test("uses reverse proxy origin headers for public HTTPS without requiring APP_ORIGIN", () => {
+    const auth = createAuth({ ACCESS_PASSWORD: password });
+    const req = (origin: string, forwardedHost = "deals.example.com") => new Request("http://deals:3000/auth/login", {
+      method: "POST",
+      headers: { origin, "x-forwarded-host": forwardedHost, "x-forwarded-proto": "https" },
+    });
+    const publicRequest = req("https://deals.example.com");
+    expect(auth.sameOrigin(publicRequest)).toBe(true);
+    expect(auth.login(password, "peer", publicRequest).cookie).toContain("; Secure");
+    expect(auth.sameOrigin(req("https://attacker.example"))).toBe(false);
+    const crossSite = new Request(publicRequest, { headers: {
+      origin: "https://deals.example.com",
+      "x-forwarded-host": "deals.example.com",
+      "x-forwarded-proto": "https",
+      "sec-fetch-site": "cross-site",
+    } });
+    expect(auth.sameOrigin(crossSite)).toBe(false);
+  });
   test("production fails closed without a strong enough password", () => {
     expect(() => createAuth({ NODE_ENV: "production" })).toThrow("ACCESS_PASSWORD");
     expect(() => createAuth({ NODE_ENV: "production", ACCESS_PASSWORD: "short" })).toThrow();

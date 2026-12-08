@@ -12,7 +12,8 @@
 // 刷新只更新内容字段，永不覆盖用户状态。
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { mapConcurrent } from "./concurrency";
 import { pushdeerConfigured, sendPushDeer } from "./pushdeer";
@@ -35,10 +36,19 @@ interface RawDeal {
   category: Category;
 }
 
+interface WatchedPost extends RawDeal {
+  watch: {
+    title: string;
+    bodyHash: string;
+    version: number | null;
+    modifiedAt: number | null;
+  };
+}
+
 interface SourceDef {
   key: string;
   name: string;
-  kind: "rss" | "jina" | "x" | "gamerpower";
+  kind: "rss" | "jina" | "x" | "gamerpower" | "watch";
   url: string;
   headers?: Record<string, string>;
 }
@@ -120,12 +130,15 @@ export const SOURCES: SourceDef[] = [
   },
 ];
 
+const WATCH_URL_SETTING = "watch_url";
+const WATCH_SOURCE: SourceDef = { key: "watch", name: "指定帖子", kind: "watch", url: "" };
+const statusKey = (source: SourceDef) => source.kind === "watch" ? "watch:" + source.url : source.name;
+
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 const PER_SOURCE_CAP = 40;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const concurrencyEnv = Number(process.env.FETCH_CONCURRENCY ?? 3);
-const FETCH_CONCURRENCY = Number.isInteger(concurrencyEnv) && concurrencyEnv >= 1 && concurrencyEnv <= 8 ? concurrencyEnv : 3;
+const FETCH_CONCURRENCY = 3;
 
 // ---------- 息知微信推送（服务端 only，Key 永不下发前端） ----------
 // Key 只存服务端 app_settings 表（key=xizhi_key），永不写死进源码、
@@ -357,7 +370,7 @@ function buildPushBlock(d: PushCandidate, index?: number): string {
 
 function buildPushContent(picked: PushCandidate[], totalNew: number): string {
   const body = picked.map((d, i) => buildPushBlock(d, i + 1)).join("\n\n---\n\n");
-  const footer = `……本轮共新增 ${totalNew} 条，打开页面查看全部与 AI 排行榜`;
+  const footer = `……本轮共新增 ${totalNew} 条，打开页面查看全部优惠`;
   return body ? `${body}\n\n${footer}` : footer;
 }
 
@@ -487,7 +500,7 @@ async function sendXizhiPush(ctx: Ctx, title: string, content: string): Promise<
   if (!key) {
     const result: XizhiResult = {
       ok: false,
-      message: "未配置推送：填写 PUSHDEER_ENDPOINT + PUSHDEER_KEY，或 XIZHI_KEY",
+      message: "未配置推送：在页面设置中填写息知 Key，或配置自建 PushDeer",
     };
     console.error(`[xizhi] push skipped: ${result.message}`);
     await recordPushResult(ctx, false, result.message);
@@ -589,6 +602,17 @@ async function getJinaKey(ctx: Ctx): Promise<string> {
   return rows[0]?.value?.trim() ?? "";
 }
 
+async function getWatchUrl(ctx: Ctx): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.appSettings).where(eq(schema.appSettings.key, WATCH_URL_SETTING));
+  return rows[0]?.value?.trim() ?? "";
+}
+
+async function getActiveSources(ctx: Ctx): Promise<SourceDef[]> {
+  const watchUrl = await getWatchUrl(ctx);
+  return watchUrl ? [{ ...WATCH_SOURCE, url: watchUrl }] : SOURCES;
+}
+
 async function getXAccounts(ctx: Ctx): Promise<XAccount[]> {
   const db = ctx.db<typeof schema>();
   const rows = await db.select().from(schema.appSettings).where(eq(schema.appSettings.key, "x_accounts"));
@@ -596,9 +620,9 @@ async function getXAccounts(ctx: Ctx): Promise<XAccount[]> {
   return accounts.length > 0 ? accounts : [...DEFAULT_X_BLOGGERS];
 }
 
-async function fetchText(url: string, extraHeaders?: Record<string, string>): Promise<string> {
+async function fetchText(url: string, extraHeaders?: Record<string, string>, timeout = 20000): Promise<string> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
+  const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
     const res = await fetch(url, {
       headers: {
@@ -780,6 +804,7 @@ function isAiRelated(text: string): boolean {
 }
 
 function sourceKeyFromSourceName(name: string): string {
+  if (name === WATCH_SOURCE.name) return WATCH_SOURCE.key;
   return SOURCES.find((s) => s.name === name)?.key ?? "";
 }
 
@@ -854,6 +879,128 @@ export function parseFeed(xml: string, source: SourceDef, now: number): RawDeal[
     if (out.length >= PER_SOURCE_CAP) break;
   }
   return out;
+}
+
+function postDate(value: string | null | undefined): number | null {
+  const parsed = value ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function watchedPost(source: SourceDef, now: number, fields: {
+  title: string;
+  body: string;
+  description: string;
+  publishedAt: number | null;
+  version?: number | null;
+  modifiedAt: number | null;
+}): WatchedPost {
+  return {
+    title: truncate(fields.title, 120),
+    link: source.url,
+    summary: truncate(fields.description, 110),
+    publishedAt: fields.publishedAt,
+    expiresAt: extractExpiry([fields.title, fields.description].join(" "), fields.publishedAt ?? now),
+    category: classify(source.key, fields.title, fields.description),
+    watch: {
+      title: fields.title,
+      bodyHash: createHash("sha256").update(fields.body.trim()).digest("hex"),
+      version: fields.version ?? null,
+      modifiedAt: fields.modifiedAt,
+    },
+  };
+}
+
+function parseWatchedPost(html: string, source: SourceDef, now: number): WatchedPost {
+  const title = stripHtml(readMeta(html, "og:title") ?? readMeta(html, "twitter:title") ?? tagText(html, "title") ?? "");
+  if (!title) throw new Error("页面未返回帖子标题");
+  const description = stripHtml(readMeta(html, "og:description") ?? readMeta(html, "description") ?? "");
+  const body = html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1] ?? description;
+  return watchedPost(source, now, {
+    title, body, description,
+    publishedAt: postDate(readMeta(html, "article:published_time") ?? readMeta(html, "date")),
+    modifiedAt: postDate(readMeta(html, "article:modified_time")),
+  });
+}
+
+const discourseTopic = z.object({
+  id: z.number(),
+  title: z.string().trim().min(1),
+  post_stream: z.object({ posts: z.array(z.looseObject({ post_number: z.number() })) }),
+});
+
+const discourseFirstPost = z.object({
+  cooked: z.string(),
+  created_at: z.string(),
+  version: z.number().int().positive().optional(),
+  last_wiki_edit: z.string().nullish(),
+});
+
+async function fetchWatchedPost(source: SourceDef, now: number, jinaKey: string): Promise<WatchedPost> {
+  const url = new URL(source.url);
+  const topicPath = url.pathname.match(/^\/t\/(\d+)(?:\/\d+)?\/?$/) ?? url.pathname.match(/^\/t\/[^/]+\/(\d+)(?:\/\d+)?\/?$/);
+  const topicId = url.hostname === "linux.do" ? topicPath?.[1] : undefined;
+  if (!topicId) return parseWatchedPost(await fetchWithRetry(source.url), source, now);
+
+  const endpoint = "https://linux.do/t/topic/" + topicId + ".json";
+  function parse(text: string): WatchedPost {
+    const wrapped = text.trimStart().startsWith("<") ? text.match(/<pre\b[^>]*>([\s\S]*?)<\/pre>/i)?.[1] : undefined;
+    const topic = discourseTopic.safeParse(JSON.parse(wrapped ? decodeEntities(wrapped) : text));
+    if (!topic.success || String(topic.data.id) !== topicId) throw new Error("接口未返回指定主题");
+    const first = discourseFirstPost.safeParse(topic.data.post_stream.posts.find(post => post.post_number === 1));
+    if (!first.success) throw new Error("接口未返回首帖");
+    return watchedPost(source, now, {
+      title: topic.data.title,
+      body: first.data.cooked,
+      description: stripHtml(first.data.cooked),
+      publishedAt: postDate(first.data.created_at),
+      version: first.data.version,
+      modifiedAt: postDate(first.data.last_wiki_edit),
+    });
+  }
+
+  try {
+    return parse(await fetchText(endpoint, { Accept: "application/json" }, 10000));
+  } catch (directError) {
+    try {
+      const headers = { "X-Return-Format": "html", "X-No-Cache": "true", ...(jinaKey ? { Authorization: "Bearer " + jinaKey } : {}) };
+      return parse(await fetchText("https://r.jina.ai/" + endpoint, headers));
+    } catch (readerError) {
+      const message = (error: unknown) => error instanceof SyntaxError ? "未返回帖子数据" : error instanceof Error ? error.message : String(error);
+      throw new Error("LINUX DO " + message(directError) + " · 阅读器 " + message(readerError));
+    }
+  }
+}
+
+async function recordWatch(ctx: Ctx, item: WatchedPost, checkedAt: number): Promise<boolean> {
+  const db = ctx.db<typeof schema>();
+  const [previous] = await db.select().from(schema.watchedPosts).where(eq(schema.watchedPosts.link, item.link));
+  const snapshot = item.watch;
+  if (previous?.version != null && snapshot.version != null && snapshot.version < previous.version) return false;
+
+  const titleChanged = previous != null && previous.title !== snapshot.title;
+  const bodyChanged = previous != null && previous.bodyHash !== snapshot.bodyHash;
+  const newerVersion = snapshot.version != null && snapshot.version > (previous?.version ?? 1);
+  const newerDate = snapshot.modifiedAt != null && snapshot.modifiedAt > (previous?.modifiedAt ?? 0)
+    && snapshot.modifiedAt > (item.publishedAt ?? 0);
+  const event = titleChanged ? (bodyChanged ? "both" : "title") : bodyChanged ? "body" : newerVersion || newerDate ? "edit" : null;
+  const updated: Omit<typeof schema.watchedPosts.$inferInsert, "link"> = {
+    ...snapshot,
+    version: snapshot.version ?? previous?.version ?? null,
+    modifiedAt: newerDate ? snapshot.modifiedAt : previous?.modifiedAt ?? null,
+    event: event ?? previous?.event ?? null,
+    eventAt: event ? (newerDate ? snapshot.modifiedAt : checkedAt) : previous?.eventAt ?? null,
+    eventTimeSource: event ? (newerDate ? "site" : "detected") : previous?.eventTimeSource ?? null,
+  };
+  await db.insert(schema.watchedPosts).values({ link: item.link, ...updated })
+    .onConflictDoUpdate({ target: schema.watchedPosts.link, set: updated });
+  return true;
+}
+
+function readMeta(html: string, name: string): string | null {
+  const escaped = escapeRegExp(name);
+  const match = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']*)["'][^>]*>`, "i"))
+    ?? html.match(new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${escaped}["'][^>]*>`, "i"));
+  return match?.[1] ? decodeEntities(match[1]).trim() : null;
 }
 
 // GamerPower supplies timestamps without offsets. Use UTC consistently across
@@ -1248,6 +1395,13 @@ const statsShape = z.object({
   xAccounts: z.array(z.object({ handle: z.string(), label: z.string() })),
   aiEnabled: z.boolean(),
   aiPending: z.number(),
+  watchUrl: z.string(),
+  watchCheckedAt: z.number().nullable(),
+  watchEvent: z.object({
+    kind: z.enum(["title", "body", "both", "edit"]),
+    at: z.number(),
+    timeSource: z.enum(["site", "detected"]),
+  }).nullable(),
 });
 
 const dashboardResponse = z.object({
@@ -1272,6 +1426,7 @@ const settingsResponse = z.object({
   decisionModel: z.string(),
   xAccounts: z.string(),
   xAccountsFromEnv: z.boolean(),
+  watchUrl: z.string(),
   error: z.string().nullable().optional(),
 });
 
@@ -1296,6 +1451,7 @@ async function readSettings(ctx: Ctx): Promise<z.infer<typeof settingsResponse>>
     decisionModel: map.get("decision_model") || DEFAULT_DECISION_MODEL,
     xAccounts: map.get("x_accounts") || DEFAULT_X_ACCOUNTS,
     xAccountsFromEnv: envManaged.has("x_accounts"),
+    watchUrl: map.get(WATCH_URL_SETTING) || "",
   };
 }
 
@@ -1303,15 +1459,20 @@ const testPushResponse = z.object({ ok: z.boolean(), message: z.string() });
 
 async function buildDashboard(ctx: Ctx): Promise<Dashboard> {
   const db = ctx.db<typeof schema>();
-  const [rawDealRows, statusRows, runRows, countRows, xAccounts] = await Promise.all([
-    db.select().from(schema.deals).orderBy(desc(schema.deals.firstSeenAt)).limit(400),
+  const watchUrl = await getWatchUrl(ctx);
+  const activeSources = watchUrl ? [{ ...WATCH_SOURCE, url: watchUrl }] : SOURCES;
+  const activeDeals = watchUrl ? eq(schema.deals.link, watchUrl) : ne(schema.deals.source, WATCH_SOURCE.name);
+  const [rawDealRows, statusRows, runRows, countRows, xAccounts, watchRows] = await Promise.all([
+    db.select().from(schema.deals).where(activeDeals).orderBy(desc(schema.deals.firstSeenAt)).limit(400),
     db.select().from(schema.sourceStatus),
     db.select().from(schema.fetchRuns).orderBy(desc(schema.fetchRuns.id)).limit(1),
     db
       .select({ source: schema.deals.source, n: sql<number>`count(*)` })
       .from(schema.deals)
+      .where(activeDeals)
       .groupBy(schema.deals.source),
     getXAccounts(ctx),
+    watchUrl ? db.select().from(schema.watchedPosts).where(eq(schema.watchedPosts.link, watchUrl)) : [],
   ]);
   // 存量重分类：分类是系统按标题/简介派生的字段，不是用户状态。
   // 规则变更（如新增 AI 相关、X 博主）后，对在架条目按现行规则重跑一遍并落库，
@@ -1331,33 +1492,40 @@ async function buildDashboard(ctx: Ctx): Promise<Dashboard> {
   }
   const lastRun = runRows[0] ?? null;
   const statusByName = new Map(statusRows.map((s) => [s.source, s]));
+  const watchStatus = watchUrl ? statusByName.get(statusKey({ ...WATCH_SOURCE, url: watchUrl })) : undefined;
+  const [watched] = watchRows;
   const countByName = new Map(countRows.map((c) => [c.source, c.n]));
   const pushOff = await getPushSourcesOff(ctx);
-  const errors = SOURCES.filter((s) => {
-    const st = statusByName.get(s.name);
+  const errors = activeSources.filter((s) => {
+    const st = statusByName.get(statusKey(s));
     return st != null && st.ok === 0;
   }).map((s) => ({
     source: s.name,
-    error: statusByName.get(s.name)?.error ?? "未能抓取",
+    error: statusByName.get(statusKey(s))?.error ?? "未能抓取",
   }));
   return {
     stats: {
       lastRunAt: lastRun?.finishedAt ?? null,
-      okSources: lastRun?.okSources ?? 0,
-      totalSources: SOURCES.length,
+      okSources: activeSources.filter(source => statusByName.get(statusKey(source))?.ok === 1).length,
+      totalSources: activeSources.length,
       onShelf: dealRows.length,
       newCount: lastRun?.newCount ?? 0,
       errors,
-      sources: SOURCES.map((s) => ({
+      sources: activeSources.map((s) => ({
         key: s.key,
         name: s.name,
         push: !pushOff.has(s.key),
         count: countByName.get(s.name) ?? 0,
-        ok: statusByName.get(s.name)?.ok === 1,
+        ok: statusByName.get(statusKey(s))?.ok === 1,
       })),
       xAccounts,
       aiEnabled: await aiEnabled(ctx),
       aiPending: dealRows.filter((d) => d.aiScore == null || d.aiCategory == null).length,
+      watchUrl,
+      watchCheckedAt: watchStatus?.fetchedAt ?? null,
+      watchEvent: watched?.event && watched.eventAt != null && watched.eventTimeSource
+        ? { kind: watched.event, at: watched.eventAt, timeSource: watched.eventTimeSource }
+        : null,
     },
     deals: dealRows.map((d) => ({
       id: d.id,
@@ -1396,6 +1564,7 @@ export const Actions = {
     async handler(ctx): Promise<Dashboard> {
       const db = ctx.db<typeof schema>();
       const startedAt = Date.now();
+      const activeSources = await getActiveSources(ctx);
 
       // 已有正在跑的一轮（3 分钟内）就直接返回现状，避免并发重复抓取。
       const recent = await db
@@ -1417,8 +1586,14 @@ export const Actions = {
 
       const [jinaKey, xAccounts] = await Promise.all([getJinaKey(ctx), getXAccounts(ctx)]);
       const results = await mapConcurrent(
-        SOURCES, FETCH_CONCURRENCY, async (s) => {
+        activeSources, FETCH_CONCURRENCY, async (s): Promise<{
+          source: SourceDef; items: RawDeal[]; error: string | null; watchedPost?: WatchedPost;
+        }> => {
           try {
+            if (s.kind === "watch") {
+              const watchedPost = await fetchWatchedPost(s, startedAt, jinaKey);
+              return { source: s, items: [watchedPost], error: null, watchedPost };
+            }
             if (s.kind === "x") {
               const { items, error } = await fetchXBloggers(s, xAccounts, jinaKey, startedAt);
               return { source: s, items, error };
@@ -1454,11 +1629,12 @@ export const Actions = {
 
       for (const r of results) {
         const ok = r.error == null;
+        if (r.watchedPost && !await recordWatch(ctx, r.watchedPost, startedAt)) continue;
         if (ok) okSources += 1;
         await db
           .insert(schema.sourceStatus)
           .values({
-            source: r.source.name,
+            source: statusKey(r.source),
             ok: ok ? 1 : 0,
             itemCount: r.items.length,
             error: r.error,
@@ -1490,7 +1666,7 @@ export const Actions = {
           } else {
             existingLinks.add(item.link);
             // 已超过 7 天保留期的旧条目不入库，也不计入本轮新增。
-            if ((item.publishedAt ?? startedAt) < startedAt - SEVEN_DAYS_MS) continue;
+            if (r.source.kind !== "watch" && (item.publishedAt ?? startedAt) < startedAt - SEVEN_DAYS_MS) continue;
             newCount += 1;
             newDeals.push({
               title: item.title,
@@ -1517,19 +1693,12 @@ export const Actions = {
         }
       }
 
-      // 已下线来源（如 Epic）的条目与状态一并清掉
-      const activeNames = SOURCES.map((x) => x.name);
-      await db.run(
-        sql`delete from deals where source not in (${sql.join(activeNames.map((n) => sql`${n}`), sql`, `)})`,
-      );
-      await db.run(
-        sql`delete from source_status where source not in (${sql.join(activeNames.map((n) => sql`${n}`), sql`, `)})`,
-      );
+      // 单帖模式只更新目标帖，保留其他来源的历史记录，停用时可以恢复显示。
 
       // 只保留近 7 天；已收藏的留着，用户自己取消。
       const cutoff = startedAt - SEVEN_DAYS_MS;
       await db.run(
-        sql`delete from deals where favorite = 0 and coalesce(published_at, first_seen_at) < ${cutoff}`,
+        sql`delete from deals where favorite = 0 and source <> ${WATCH_SOURCE.name} and coalesce(published_at, first_seen_at) < ${cutoff}`,
       );
 
       // 存量重分类：本轮没被任何来源重新返回的在架条目也按现行规则重跑分类，
@@ -1557,7 +1726,7 @@ export const Actions = {
           newCount,
           totalCount,
           okSources,
-          totalSources: SOURCES.length,
+          totalSources: activeSources.length,
         })
         .where(eq(schema.fetchRuns.id, runRow.id));
 
@@ -1624,17 +1793,6 @@ export const Actions = {
     },
   }),
 
-  scoreDeals: defineAction({
-    description: "用 AI 给尚未评分的在架优惠打价值分（无 OpenRouter Key 时跳过），返回最新仪表盘。",
-    request: z.object({}),
-    response: dashboardResponse,
-    async handler(ctx): Promise<Dashboard> {
-      await scorePendingDeals(ctx);
-      ctx.invalidateQueries();
-      return buildDashboard(ctx);
-    },
-  }),
-
   setDealState: defineAction({
     description: "设置某条优惠的已领或收藏状态，刷新抓取不会覆盖。",
     request: z.object({
@@ -1660,7 +1818,7 @@ export const Actions = {
     request: z.object({ key: z.string().min(1), enabled: z.boolean() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
-      if (!SOURCES.some((s) => s.key === args.key)) throw new Error(`未知来源 ${args.key}`);
+      if (![...SOURCES, WATCH_SOURCE].some((s) => s.key === args.key)) throw new Error(`未知来源 ${args.key}`);
       const off = await getPushSourcesOff(ctx);
       if (args.enabled) off.delete(args.key);
       else off.add(args.key);
@@ -1690,6 +1848,7 @@ export const Actions = {
       jinaKey: z.string().max(300).optional(),
       quietHours: z.string().max(20).optional(),
       xAccounts: z.string().max(2000).optional(),
+      watchUrl: z.string().max(500).optional(),
     }),
     response: settingsResponse,
     async handler(ctx, args): Promise<z.infer<typeof settingsResponse>> {
@@ -1757,6 +1916,20 @@ export const Actions = {
             writes.push(["x_accounts", normalized === DEFAULT_X_ACCOUNTS ? "" : normalized]);
           }
         }
+      }
+      if (args.watchUrl !== undefined) {
+        const v = args.watchUrl.trim();
+        if (v) {
+          try {
+            const url = new URL(v);
+            if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password || url.hash) {
+              throw new Error("invalid");
+            }
+          } catch {
+            error = "指定帖子地址格式不对：请输入完整的 http:// 或 https:// 帖子链接";
+          }
+        }
+        if (!error) writes.push([WATCH_URL_SETTING, v]);
       }
       if (error) return { ...(await readSettings(ctx)), error };
       try {

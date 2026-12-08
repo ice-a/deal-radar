@@ -11,5 +11,5 @@ export function SessionButton() {
     return () => ctrl.abort();
   }, []);
   if (!enabled) return null;
-  return <form method="post" action="/auth/logout"><button type="submit" className="inline-flex h-9 items-center rounded-md px-3 text-sm text-[var(--dim)] hover:bg-[var(--accent-soft)]">退出</button></form>;
+  return <form method="post" action="/auth/logout"><button type="submit" className="text-button">退出</button></form>;
 }

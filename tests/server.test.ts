@@ -51,6 +51,8 @@ test("production HTTP flow protects page, static assets, settings and logout", a
   expect((await get("/")).headers.get("location")).toBe("/login");
   const page = await get("/login");
   expect(page.headers.get("cache-control")).toBe("no-store");
+  // A no-referrer policy would make the browser submit the login form with Origin: null.
+  expect(page.headers.get("referrer-policy")).toBe("same-origin");
   expect(await page.text()).toContain('type="password"');
   const args = JSON.stringify({ action: "getSettings", args: {} });
   expect((await post("/actions", args)).status).toBe(401);

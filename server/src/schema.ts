@@ -39,6 +39,17 @@ export const sourceStatus = sqliteTable("source_status", {
   fetchedAt: integer("fetched_at"),
 });
 
+export const watchedPosts = sqliteTable("watched_posts", {
+  link: text("link").primaryKey(),
+  title: text("title").notNull(),
+  bodyHash: text("body_hash").notNull(),
+  version: integer("version"),
+  modifiedAt: integer("modified_at"),
+  event: text("event", { enum: ["title", "body", "both", "edit"] }),
+  eventAt: integer("event_at"),
+  eventTimeSource: text("event_time_source", { enum: ["site", "detected"] }),
+});
+
 export const fetchRuns = sqliteTable("fetch_runs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   startedAt: integer("started_at").notNull(),

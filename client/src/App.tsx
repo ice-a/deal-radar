@@ -1,1518 +1,224 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { api, type ApiResponse } from "./api";
 import { SessionButton } from "./SessionButton";
-import linuxdoIcon from "./assets/linuxdo.png";
-import v2exIcon from "./assets/v2ex.jpg";
-import nodeseekIcon from "./assets/nodeseek.png";
-import appinnIcon from "./assets/appinn.jpg";
-import ghxiIcon from "./assets/ghxi.png";
-import iplaysoftIcon from "./assets/iplaysoft.png";
 
 type Dashboard = ApiResponse<typeof api, "getDashboard">;
 type Deal = Dashboard["deals"][number];
-
-const CATEGORIES = [
-  "全部",
-  "免费白嫖",
-  "限免",
-  "低价优惠",
-  "会员订阅",
-  "游戏",
-  "AI 相关",
-  "X 博主",
-  "VPS/云服务",
-  "代理/机场",
-  "软件工具",
-  "交易/求购",
-  "讨论/资讯",
-  "其他",
-  "我的收藏",
-] as const;
-
-/** 不是优惠的类别：「全部」里默认隐藏，可一键显示 */
-const NON_DEAL = new Set<string>(["交易/求购", "讨论/资讯"]);
-
-/** 来源名 → 本地 favicon（构建时从 Google favicon 服务 sz=64 拉取并自托管，见 DATA-PLAN.md） */
-const SOURCE_ICONS: Record<string, string> = {
-  "LINUX DO 福利羊毛": linuxdoIcon,
-  "V2EX 推广": v2exIcon,
-  NodeSeek: nodeseekIcon,
-  小众软件: appinnIcon,
-  果核剥壳: ghxiIcon,
-  异次元软件世界: iplaysoftIcon,
-};
-
-function sourceInitial(name: string): string {
-  const t = name.trim();
-  // 英文来源取首字母，中文来源取首字
-  const m = t.match(/[A-Za-z]/);
-  if (t.startsWith("LINUX")) return "L";
-  if (m && t.indexOf(m[0]) === 0) return m[0].toUpperCase();
-  return t.charAt(0) || "?";
-}
-
-function SourceLogo({
-  source,
-  size = 16,
-  className = "",
-}: {
-  source: string;
-  size?: number;
-  className?: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  const icon = SOURCE_ICONS[source];
-  const px = `${size}px`;
-  if (source === "X 博主监听" || source.startsWith("X ")) {
-    const svgPx = Math.max(9, Math.round(size * 0.66));
-    return (
-      <span
-        aria-hidden="true"
-        className={`inline-flex shrink-0 items-center justify-center rounded-[4px] bg-[#09090b] text-white ring-1 ring-inset ring-black/10 dark:bg-[#fafafa] dark:text-[#09090b] ${className}`}
-        style={{ width: px, height: px }}
-      >
-        <svg viewBox="0 0 24 24" fill="currentColor" style={{ width: svgPx, height: svgPx }}>
-          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-        </svg>
-      </span>
-    );
-  }
-  if (!icon || failed) {
-    return (
-      <span
-        aria-hidden="true"
-        className={`inline-flex shrink-0 items-center justify-center rounded-full bg-[#f4f4f5] font-semibold text-[#52525b] ring-1 ring-inset ring-[var(--border)] dark:bg-[#27272a] dark:text-[#d4d4d8] ${className}`}
-        style={{ width: px, height: px, fontSize: Math.max(9, Math.round(size * 0.58)) }}
-      >
-        {sourceInitial(source)}
-      </span>
-    );
-  }
-  return (
-    <img
-      src={icon}
-      alt=""
-      width={size}
-      height={size}
-      loading="lazy"
-      decoding="async"
-      onError={() => setFailed(true)}
-      className={`shrink-0 rounded-[4px] bg-white object-contain ring-1 ring-inset ring-black/5 ${className}`}
-      style={{ width: px, height: px }}
-    />
-  );
-}
-
-function fmtTime(ms: number): string {
-  const d = new Date(ms);
-  const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  if (sameDay) return `今天 ${hh}:${mm}`;
-  return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
-}
-
-/** 发布时间：相对时间（精确到分钟）+ 具体时刻，例如「23 分钟前 · 11:46」「昨天 23:08」「11/6 12:31」 */
-function fmtPublished(ms: number | null): { short: string; full: string } | null {
-  if (ms == null) return null;
-  const d = new Date(ms);
-  const now = new Date();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const full = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()} ${hh}:${mm}`;
-  const diff = now.getTime() - ms;
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  let short: string;
-  if (diff < 0) short = `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
-  else if (diff < 60_000) short = "刚刚";
-  else if (diff < 3_600_000) short = `${Math.floor(diff / 60_000)} 分钟前 · ${hh}:${mm}`;
-  else if (d.toDateString() === now.toDateString()) short = `${Math.floor(diff / 3_600_000)} 小时前 · ${hh}:${mm}`;
-  else if (d.toDateString() === yesterday.toDateString()) short = `昨天 ${hh}:${mm}`;
-  else short = `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
-  return { short, full };
-}
-
-function PublishedAt({ ms, className = "" }: { ms: number | null; className?: string }) {
-  const p = fmtPublished(ms);
-  if (!p) return null;
-  const fresh = ms != null && Date.now() - ms < 3 * 3_600_000; // 3 小时内高亮
-  return (
-    <time
-      dateTime={new Date(ms!).toISOString()}
-      title={`发布于 ${p.full}`}
-      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap ${fresh ? "font-medium text-[var(--text)]" : ""} ${className}`}
-    >
-      <svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 2" />
-      </svg>
-      {p.short}
-    </time>
-  );
-}
-
-function expiryInfo(ms: number | null): { label: string; urgent: boolean; past: boolean } | null {
-  if (ms == null) return null;
-  const d = new Date(ms);
-  const label = `${d.getMonth() + 1}/${d.getDate()} 到期`;
-  const remain = ms - Date.now();
-  return { label, urgent: remain > 0 && remain <= 2 * 24 * 3600 * 1000, past: remain <= 0 };
-}
-
-/** AI 分 → 0~100 展示分（模型原始分偏低，按 0.5 封顶映射，与微信推送一致） */
-function aiPoints(score: number): number {
-  return Math.max(0, Math.min(100, Math.round((score / 0.5) * 100)));
-}
-
-function aiTier(score: number): { label: string; cls: string } {
-  if (score >= 0.4) return { label: "高价值", cls: "bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#052e16]" };
-  if (score >= 0.3) return { label: "值得看", cls: "bg-amber-500 text-white dark:bg-amber-400 dark:text-[#451a03]" };
-  if (score >= 0.15) return { label: "一般", cls: "bg-[var(--accent-soft)] text-[var(--text)]" };
-  return { label: "价值低", cls: "bg-[var(--accent-soft)] text-[var(--dim)]" };
-}
-
-function AiBadge({ score, confidence }: { score: number | null; confidence: number | null }) {
-  if (score == null) return null;
-  const t = aiTier(score);
-  return (
-    <span
-      title={`AI 价值分 ${aiPoints(score)}/100${confidence != null ? ` · 置信度 ${Math.round(confidence * 100)}%` : ""}`}
-      className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${t.cls}`}
-    >
-      AI {aiPoints(score)}
-    </span>
-  );
-}
-
-function Chip({
-  active,
-  onClick,
-  children,
-  label,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: ReactNode;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={active}
-      onClick={onClick}
-      className={
-        active
-          ? "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent bg-[#18181b] px-2.5 text-[13px] font-medium text-white shadow-sm transition-colors dark:bg-[#fafafa] dark:text-[#18181b]"
-          : "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[13px] font-medium text-[#3f3f46] shadow-sm transition-colors hover:bg-[#f4f4f5] hover:text-[#18181b] dark:text-[#d4d4d8] dark:hover:bg-[#27272a] dark:hover:text-[#fafafa]"
-      }
-    >
-      {children}
-    </button>
-  );
-}
-
-function DealActions({
-  deal,
-  onToggle,
-  compact = false,
-}: {
-  deal: Deal;
-  onToggle: (id: number, field: "claimed" | "favorite", value: boolean) => void;
-  compact?: boolean;
-}) {
-  const h = compact ? "h-7 text-[12px]" : "h-8 text-[13px]";
-  return (
-    <div className={`flex items-center gap-2 ${compact ? "mt-2" : ""}`}>
-      <a
-        href={deal.link}
-        target="_blank"
-        rel="noreferrer"
-        aria-label={`去领取：${deal.title}`}
-        className={`inline-flex ${h} items-center justify-center rounded-md bg-[var(--accent)] px-3 font-medium text-[var(--accent-foreground)] shadow transition-opacity hover:opacity-90`}
-      >
-        去领取
-      </a>
-      <button
-        type="button"
-        aria-label={deal.claimed ? `取消已领：${deal.title}` : `标记已领：${deal.title}`}
-        aria-pressed={deal.claimed}
-        onClick={() => onToggle(deal.id, "claimed", !deal.claimed)}
-        className={
-          deal.claimed
-            ? `inline-flex ${h} items-center justify-center rounded-md border border-emerald-600/30 bg-emerald-50 px-2.5 font-medium text-emerald-700 shadow-sm transition-colors dark:border-emerald-400/30 dark:bg-emerald-950 dark:text-emerald-300`
-            : `inline-flex ${h} items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 font-medium text-[var(--text)] shadow-sm transition-colors hover:bg-[var(--accent-soft)]`
-        }
-      >
-        {deal.claimed ? "已领 ✓" : "标记已领"}
-      </button>
-      <button
-        type="button"
-        aria-label={deal.favorite ? `取消收藏：${deal.title}` : `收藏：${deal.title}`}
-        aria-pressed={deal.favorite}
-        onClick={() => onToggle(deal.id, "favorite", !deal.favorite)}
-        className={`ml-auto inline-flex ${h} items-center justify-center rounded-md px-2.5 transition-colors hover:bg-[var(--accent-soft)] ${
-          deal.favorite ? "font-medium text-amber-600 dark:text-amber-400" : "text-[var(--dim)] hover:text-[var(--text)]"
-        }`}
-      >
-        {deal.favorite ? "★ 已收藏" : "☆ 收藏"}
-      </button>
-    </div>
-  );
-}
-
-function DealCard({
-  deal,
-  onToggle,
-}: {
-  deal: Deal;
-  onToggle: (id: number, field: "claimed" | "favorite", value: boolean) => void;
-}) {
-  const exp = expiryInfo(deal.expiresAt);
-  return (
-    <article
-      className={`deal-card flex h-full flex-col rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-sm transition-shadow hover:shadow-md ${
-        deal.claimed ? "opacity-60" : ""
-      }`}
-    >
-      <div className="flex items-start gap-2">
-        <h3 className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-snug tracking-tight text-[var(--text)]">
-          {deal.title}
-        </h3>
-        {deal.isNew && (
-          <span className="mt-0.5 inline-flex shrink-0 items-center rounded-md bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--accent-foreground)]">
-            NEW
-          </span>
-        )}
-      </div>
-      {deal.summary && (
-        <p className="mt-1 line-clamp-2 text-[13px] leading-relaxed text-[var(--dim)]">
-          {deal.summary}
-        </p>
-      )}
-      {/* 元信息压成一行小字：类别 · 来源(带 logo) · 时间 · 到期 */}
-      <div className="mb-2.5 mt-2 flex min-w-0 items-center gap-1.5 overflow-hidden text-xs text-[var(--dim)]">
-        <AiBadge score={deal.aiScore} confidence={deal.aiConfidence} />
-        <span
-          title={deal.categoryByAi ? "AI 分类" : "关键词规则分类"}
-          className="inline-flex shrink-0 items-center rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text)]"
-        >
-          {deal.category}
-        </span>
-        <span className="inline-flex min-w-0 shrink items-center gap-1 truncate rounded-md border border-[var(--border)] px-1.5 py-0.5 text-[11px] font-medium">
-          <SourceLogo source={deal.source} size={14} />
-          <span className="truncate">{deal.source}</span>
-        </span>
-        <PublishedAt ms={deal.publishedAt} />
-        {exp && (
-          <span
-            className={`shrink-0 whitespace-nowrap ${
-              exp.past
-                ? "font-medium line-through"
-                : exp.urgent
-                  ? "font-semibold text-[#dc2626] dark:text-[#f87171]"
-                  : "font-medium text-[var(--text)]"
-            }`}
-          >
-            {exp.label}
-            {exp.urgent ? " · 临期" : ""}
-          </span>
-        )}
-      </div>
-      <div className="mt-auto border-t border-[var(--border)] pt-2.5">
-        <DealActions deal={deal} onToggle={onToggle} />
-      </div>
-    </article>
-  );
-}
-
-type CategoryName = (typeof CATEGORIES)[number];
-
-type View = "list" | "rank";
-
-interface Filters {
-  sourceFilter: string | null;
-  category: CategoryName;
-  onlyNew: boolean;
-  view: View;
-  hideNonDeal: boolean;
-}
-
-const FILTERS_KEY = "deals.filters.v1";
-const DEFAULT_FILTERS: Filters = { sourceFilter: null, category: "全部", onlyNew: false, view: "list", hideNonDeal: true };
-
-function loadFilters(): Filters {
-  // ?view=rank / ?view=list 可直接打开指定视图（便于分享排行榜链接）
-  const q = new URLSearchParams(window.location.search).get("view");
-  const urlView: View | null = q === "rank" || q === "list" ? q : null;
-  try {
-    const raw = window.localStorage.getItem(FILTERS_KEY);
-    if (!raw) return urlView ? { ...DEFAULT_FILTERS, view: urlView } : DEFAULT_FILTERS;
-    const v = JSON.parse(raw) as Partial<Filters>;
-    return {
-      sourceFilter: typeof v.sourceFilter === "string" ? v.sourceFilter : null,
-      category: CATEGORIES.includes(v.category as CategoryName) ? (v.category as CategoryName) : "全部",
-      onlyNew: v.onlyNew === true,
-      view: urlView ?? (v.view === "rank" ? "rank" : "list"),
-      hideNonDeal: v.hideNonDeal !== false,
-    };
-  } catch {
-    return DEFAULT_FILTERS;
-  }
-}
-
 type Settings = ApiResponse<typeof api, "getSettings">;
-type KeyField = "xizhiKey" | "openrouterKey" | "decisionKey" | "jinaKey";
+type Notice = { ok: boolean; text: string };
+type KeyField = "openrouterKey" | "xizhiKey" | "jinaKey" | "decisionKey";
+const NON_DEALS = new Set(["交易/求购", "讨论/资讯"]);
 
-/** 决策格式（state + questions）常见接口，点一下填入；也可以手填任意兼容接口 */
-const DECISION_PRESETS = [
-  {
-    label: "OpenRouter · pplx-decider（免费）",
-    endpoint: "https://openrouter.ai/api/alpha/decisions",
-    model: "perplexity/pplx-decider-v1.3:free",
-  },
-  {
-    label: "OpenRouter · decisions-fast（付费）",
-    endpoint: "https://openrouter.ai/api/alpha/decisions",
-    model: "parallel/decisions-fast",
-  },
-  { label: "TypeSafe · Jev", endpoint: "https://api.typesafe.ai/v1/systemone", model: "jev-latest" },
-];
+function Icon({ name, size = 20 }: { name: "radar" | "search" | "star" | "refresh" | "settings" | "back" | "arrow" | "check"; size?: number }) {
+  const paths = { radar: <><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="m12 12 7-7"/></>, search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></>, star: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/>, refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></>, settings: <><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></>, back: <path d="m14 6-6 6 6 6"/>, arrow: <path d="M6 18 18 6M7 6h11v11"/>, check: <path d="m5 12 4 4L19 6"/> };
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
+}
 
-const KEY_FIELDS: {
-  field: KeyField;
-  stat: "xizhi" | "openrouter" | "decision" | "jina";
-  label: string;
-  hint: string;
-  placeholder: string;
-  href?: string;
-}[] = [
-  {
-    field: "xizhiKey",
-    stat: "xizhi",
-    label: "微信推送 · 息知 Key",
-    hint: "开启微信推送，可直接粘贴完整推送地址",
-    placeholder: "XZ… 或 https://xizhi.qqoq.net/XZ….send",
-    href: "https://xz.qqoq.net/",
-  },
-  {
-    field: "openrouterKey",
-    stat: "openrouter",
-    label: "AI 评分 · OpenRouter Key",
-    hint: "开启 AI 价值分、分类和排行榜；默认决策模型和兜底模型都免费",
-    placeholder: "sk-or-v1-…",
-    href: "https://openrouter.ai/keys",
-  },
-  {
-    field: "decisionKey",
-    stat: "decision",
-    label: "决策模型 Key（可选）",
-    hint: "决策接口不是 OpenRouter 时填写（如 TypeSafe Jev）；是 OpenRouter 时留空，自动用上面的 Key",
-    placeholder: "该接口的 API Key",
-  },
-  {
-    field: "jinaKey",
-    stat: "jina",
-    label: "LINUX DO 抓取 · Jina Key（可选）",
-    hint: "LINUX DO 显示异常 / HTTP 429 限流时填写",
-    placeholder: "jina_…",
-    href: "https://jina.ai/reader",
-  },
-];
+function timeLabel(value: number | null) {
+  if (!value) return "时间未知";
+  const minutes = Math.floor((Date.now() - value) / 60000);
+  if (minutes >= 0 && minutes < 1) return "刚刚";
+  if (minutes >= 1 && minutes < 60) return `${minutes} 分钟前`;
+  if (minutes >= 60 && minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
+  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(value);
+}
 
-function SettingsPanel({ onToast }: { onToast: (t: { ok: boolean; text: string }) => void }) {
-  const queryClient = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api.getSettings({}) });
-  const [drafts, setDrafts] = useState<Partial<Record<KeyField, string>>>({});
-  const [quiet, setQuiet] = useState<string | null>(null);
-  // 决策模型接口 / 模型名的草稿；null = 未编辑，显示已保存的值
-  const [endpointDraft, setEndpointDraft] = useState<string | null>(null);
-  const [modelDraft, setModelDraft] = useState<string | null>(null);
-  const [xAccountsDraft, setXAccountsDraft] = useState<string | null>(null);
+function WatchDetails({ stats }: { stats: Dashboard["stats"] }) {
+  const event = stats.watchEvent;
+  const error = stats.errors[0]?.error;
+  const labels = { title: "标题已修改", body: "首帖正文已修改", both: "标题和首帖正文已修改", edit: "帖子已编辑" };
+  return <div className="watch-details" aria-live="polite">
+    <h3>最近修改</h3>
+    {event ? <p><strong>{labels[event.kind]}</strong><br/>
+      {event.timeSource === "site" ? "原站修改时间" : "检测时间"}{" "}
+      <time dateTime={new Date(event.at).toISOString()}>
+        {new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(event.at)}
+      </time>
+    </p> : <p>{stats.watchCheckedAt == null ? "等待首次检查" : error ? "暂无可显示的修改记录" : "暂未发现修改"}</p>}
+    {error && <p className="destructive">检查失败。{error}</p>}
+  </div>;
+}
 
+function SettingsGroup({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return <section className="settings-group"><h2>{title}</h2><div className="group-surface">{children}</div>{hint && <p className="group-hint">{hint}</p>}</section>;
+}
+
+function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice: (v: Notice) => void }) {
+  const qc = useQueryClient();
+  const query = useQuery({ queryKey: ["settings"], queryFn: () => api.getSettings({}) });
+  const [draft, setDraft] = useState<Record<string, string>>({});
   const save = useMutation({
-    mutationFn: (
-      args: Partial<Record<KeyField | "quietHours" | "decisionEndpoint" | "decisionModel" | "xAccounts", string>>,
-    ) => api.saveSettings(args),
-    onSuccess: (data: Settings, args) => {
-      queryClient.setQueryData(["settings"], data);
-      if (data.error) {
-        onToast({ ok: false, text: data.error });
-        return;
-      }
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-      setDrafts((d) => {
-        const next = { ...d };
-        for (const k of Object.keys(args) as KeyField[]) delete next[k];
-        return next;
-      });
-      if ("quietHours" in args) setQuiet(null);
-      if ("decisionEndpoint" in args) setEndpointDraft(null);
-      if ("decisionModel" in args) setModelDraft(null);
-      if ("xAccounts" in args) setXAccountsDraft(null);
-      onToast({ ok: true, text: Object.values(args).every((v) => v === "") ? "已恢复默认" : "已保存，立即生效" });
+    mutationFn: (args: Parameters<typeof api.saveSettings>[0]) => api.saveSettings(args),
+    onSuccess: (value, args) => {
+      if (value.error) { onNotice({ ok: false, text: value.error }); return; }
+      qc.setQueryData(["settings"], value);
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      setDraft(current => Object.fromEntries(Object.entries(current).filter(([k]) => !(k in args))));
+      onNotice({ ok: true, text: "已保存，立即生效" });
     },
-    onError: (e) => onToast({ ok: false, text: e instanceof Error ? e.message : "保存失败" }),
+    onError: (e: Error) => onNotice({ ok: false, text: e.message }),
   });
-
-  const testAi = useMutation({
-    mutationFn: () => api.testAi({}),
-    onSuccess: (r) => onToast({ ok: r.ok, text: r.message }),
-    onError: () => onToast({ ok: false, text: "测试失败，请稍后再试" }),
+  const test = useMutation({
+    mutationFn: (kind: "ai" | "push") => kind === "ai" ? api.testAi({}) : api.sendTestPush({}),
+    onSuccess: onNoticeResult, onError: (e: Error) => onNotice({ ok: false, text: e.message }),
   });
-
-  const s = settings.data;
-  const inputCls =
-    "h-9 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-xs text-[var(--text)] placeholder:font-sans placeholder:text-[var(--dim)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]";
-  const btnCls =
-    "inline-flex h-9 shrink-0 items-center justify-center rounded-md px-3 text-xs font-medium transition-opacity disabled:pointer-events-none disabled:opacity-50";
-
-  return (
-    <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-        <p className="text-sm font-medium text-[var(--text)]">设置</p>
-        <span className="text-xs text-[var(--dim)]">密钥只保存在服务端，页面上只显示末 4 位</span>
-      </div>
-      {!s ? (
-        <p className="mt-3 text-xs text-[var(--dim)]">{settings.isError ? "读取设置失败" : "加载中…"}</p>
-      ) : (
-        <div className="mt-3 space-y-3">
-          {s.pushProvider === "pushdeer" && <p className="text-xs text-[var(--dim)]">当前使用 PushDeer（环境变量配置）。{s.pushdeer.set ? "PushKey 已配置" : "尚未填写 PUSHDEER_KEY"}；息知配置不会参与推送。</p>}
-          {KEY_FIELDS.map((f) => {
-            const st = s[f.stat];
-            const draft = drafts[f.field] ?? "";
-            return (
-              <div key={f.field}>
-                <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-                  <label htmlFor={`set-${f.field}`} className="text-xs font-medium text-[var(--text)]">
-                    {f.label}
-                  </label>
-                  <span className={`text-xs ${st.set ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
-                    {st.set ? `✓ 已配置${st.tail ? ` ····${st.tail}` : ""}` : "未配置"}
-                    {st.fromEnv && " · 来自 .env，重启后以 .env 为准"}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-[var(--dim)]">
-                  {f.hint}
-                  {f.href && <> · <a
-                    href={f.href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline underline-offset-2 hover:text-[var(--text)]"
-                  >
-                    获取
-                  </a></>}
-                </p>
-                <form
-                  className="mt-1.5 flex gap-1.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (draft.trim()) save.mutate({ [f.field]: draft });
-                  }}
-                >
-                  <input
-                    id={`set-${f.field}`}
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={draft}
-                    placeholder={st.set ? "粘贴新的 Key 以替换" : f.placeholder}
-                    onChange={(e) => setDrafts((d) => ({ ...d, [f.field]: e.target.value }))}
-                    className={inputCls}
-                  />
-                  <button
-                    type="submit"
-                    disabled={!draft.trim() || save.isPending}
-                    className={`${btnCls} bg-[var(--accent)] text-[var(--accent-foreground)] hover:opacity-90`}
-                  >
-                    保存
-                  </button>
-                  {st.set && (
-                    <button
-                      type="button"
-                      disabled={save.isPending}
-                      onClick={() => {
-                        if (window.confirm(`确定清除「${f.label}」？`)) save.mutate({ [f.field]: "" });
-                      }}
-                      className={`${btnCls} border border-[var(--border)] text-[var(--dim)] hover:text-[var(--destructive)]`}
-                    >
-                      清除
-                    </button>
-                  )}
-                </form>
-              </div>
-            );
-          })}
-          <form
-            className="rounded-md border border-dashed border-[var(--border)] p-2.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate({
-                decisionEndpoint: endpointDraft ?? s.decisionEndpoint,
-                decisionModel: modelDraft ?? s.decisionModel,
-              });
-            }}
-          >
-            <p className="text-xs font-medium text-[var(--text)]">决策模型（state + questions 格式，优先使用）</p>
-            <p className="mt-0.5 text-xs text-[var(--dim)]">
-              自定义接口地址、模型和 Key；配置了 OpenRouter Key 时，失败自动切换备用对话模型。快速填入：
-            </p>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {DECISION_PRESETS.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => {
-                    setEndpointDraft(p.endpoint);
-                    setModelDraft(p.model);
-                  }}
-                  className="inline-flex h-7 items-center rounded-md border border-[var(--border)] px-2 text-xs text-[var(--dim)] hover:text-[var(--text)]"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <div className="mt-2 grid gap-1.5 sm:grid-cols-[1fr_auto]">
-              <input
-                aria-label="决策接口地址"
-                value={endpointDraft ?? s.decisionEndpoint}
-                onChange={(e) => setEndpointDraft(e.target.value)}
-                placeholder="接口地址，如 https://openrouter.ai/api/alpha/decisions"
-                spellCheck={false}
-                className={inputCls}
-              />
-              <span className="hidden" />
-              <input
-                aria-label="决策模型名"
-                value={modelDraft ?? s.decisionModel}
-                onChange={(e) => setModelDraft(e.target.value)}
-                placeholder="模型名，如 perplexity/pplx-decider-v1.3:free"
-                spellCheck={false}
-                className={inputCls}
-              />
-              <button
-                type="submit"
-                disabled={
-                  save.isPending ||
-                  ((endpointDraft ?? s.decisionEndpoint) === s.decisionEndpoint &&
-                    (modelDraft ?? s.decisionModel) === s.decisionModel)
-                }
-                className={`${btnCls} bg-[var(--accent)] text-[var(--accent-foreground)] hover:opacity-90`}
-              >
-                保存
-              </button>
-            </div>
-            <p className="mt-1.5 text-xs text-[var(--dim)]">接口和模型留空后保存可恢复默认值；若在 .env 中配置，重启后以 .env 为准。</p>
-          </form>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              disabled={testAi.isPending || !(s.openrouter.set || s.decision.set)}
-              onClick={() => testAi.mutate()}
-              className={`${btnCls} gap-1.5 border border-[var(--border)] text-[var(--text)] hover:bg-[var(--accent-soft)]`}
-            >
-              {testAi.isPending && <Spinner />}
-              测试 AI 评分
-            </button>
-            <span className="text-xs text-[var(--dim)]">用一条样例真实调用一次决策模型和兜底模型</span>
-          </div>
-          <form
-            className="rounded-md border border-dashed border-[var(--border)] p-2.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate({ xAccounts: xAccountsDraft ?? s.xAccounts });
-            }}
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-              <label htmlFor="set-x-accounts" className="text-xs font-medium text-[var(--text)]">
-                X（Twitter）AI 博主 / 羊毛博主主页监听名单
-              </label>
-              {s.xAccountsFromEnv && <span className="text-xs text-[var(--dim)]">来自 .env，重启后以 .env 为准</span>}
-            </div>
-            <p className="mt-0.5 text-xs text-[var(--dim)]">
-              支持填 <code className="rounded bg-[var(--accent-soft)] px-1">用户名:备注</code>、
-              <code className="rounded bg-[var(--accent-soft)] px-1">@用户名</code> 或完整主页链接，逗号分隔；默认监听
-              Tibo（Codex 负责人）、Dax / OpenCode（限免福利）、OpenRouter、Google AI Studio 等：
-            </p>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              <input
-                id="set-x-accounts"
-                value={xAccountsDraft ?? s.xAccounts}
-                onChange={(e) => setXAccountsDraft(e.target.value)}
-                placeholder="thsottiaux:Tibo · Codex 负责人, thdxr:Dax · OpenCode 创始人, opencode:OpenCode 官方"
-                spellCheck={false}
-                className={inputCls}
-              />
-              <button
-                type="submit"
-                disabled={save.isPending || (xAccountsDraft ?? s.xAccounts) === s.xAccounts}
-                className={`${btnCls} bg-[var(--accent)] text-[var(--accent-foreground)] hover:opacity-90`}
-              >
-                保存
-              </button>
-              <button
-                type="button"
-                disabled={save.isPending}
-                onClick={() => save.mutate({ xAccounts: "" })}
-                className={`${btnCls} border border-[var(--border)] text-[var(--dim)] hover:text-[var(--text)]`}
-              >
-                恢复默认
-              </button>
-            </div>
-          </form>
-          <form
-            className="flex flex-wrap items-center gap-1.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (quiet != null) save.mutate({ quietHours: quiet });
-            }}
-          >
-            <label htmlFor="set-quiet" className="text-xs font-medium text-[var(--text)]">
-              推送静默时段（北京时间）
-            </label>
-            <input
-              id="set-quiet"
-              value={quiet ?? s.quietHours}
-              onChange={(e) => setQuiet(e.target.value)}
-              placeholder="23-8"
-              className={`${inputCls} w-24 flex-none`}
-            />
-            <button
-              type="submit"
-              disabled={quiet == null || quiet === s.quietHours || save.isPending}
-              className={`${btnCls} bg-[var(--accent)] text-[var(--accent-foreground)] hover:opacity-90`}
-            >
-              保存
-            </button>
-            <span className="text-xs text-[var(--dim)]">如 23-8，填 off 关闭</span>
-          </form>
-        </div>
-      )}
-    </div>
-  );
+  function onNoticeResult(v: { ok: boolean; message: string }) { onNotice({ ok: v.ok, text: v.message }); }
+  const source = useMutation({
+    mutationFn: (args: { key: string; enabled: boolean }) => api.setPushSource(args),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["dashboard"] }),
+    onError: (e: Error) => onNotice({ ok: false, text: e.message }),
+  });
+  if (query.isPending) return <div className="empty-state" role="status">正在读取设置…</div>;
+  if (!query.data) return <div className="empty-state" role="alert"><h2>设置暂时无法加载</h2><button onClick={() => query.refetch()}>重新加载</button></div>;
+  const settings = query.data;
+  const edit = (key: string, value: string) => setDraft(d => ({ ...d, [key]: value }));
+  const keyInput = (field: KeyField, status: Settings["openrouter"], label: string) => <form className="setting-row" onSubmit={e => { e.preventDefault(); if (draft[field]?.trim()) save.mutate({ [field]: draft[field] }); }}>
+    <label htmlFor={field}>{label}<small>{status.set ? `已配置${status.tail ? ` · 末尾 ${status.tail}` : ""}` : "未配置 · 可选"}</small></label>
+    <div className="setting-control"><input id={field} type="password" autoComplete="new-password" value={draft[field] ?? ""} placeholder={status.set ? "输入新密钥以替换" : "粘贴密钥"} onChange={e => edit(field, e.target.value)} maxLength={300}/><button className="text-button" disabled={save.isPending || !draft[field]?.trim()}>保存</button>{status.set && <button type="button" className="text-button destructive" disabled={save.isPending} onClick={() => save.mutate({ [field]: "" })}>移除</button>}</div>
+  </form>;
+  return <div className="settings-content">
+    <SettingsGroup title="指定帖子监控" hint="填写一个帖子地址后，更新时只抓取这个帖子；清空并保存即可恢复全部来源。">
+      <form className="setting-stack" onSubmit={e => { e.preventDefault(); save.mutate({ watchUrl: draft.watchUrl ?? settings.watchUrl }); }}>
+        <label htmlFor="watchUrl">帖子地址<small>{settings.watchUrl ? "已启用单帖监控" : "未启用"}</small></label>
+        <input id="watchUrl" type="url" inputMode="url" maxLength={500} placeholder="https://example.com/topic/123" value={draft.watchUrl ?? settings.watchUrl} onChange={e => edit("watchUrl", e.target.value)} />
+        <div className="setting-control"><button className="text-button" disabled={save.isPending || draft.watchUrl === undefined}>保存监控</button>{settings.watchUrl && <button type="button" className="text-button destructive" disabled={save.isPending} onClick={() => save.mutate({ watchUrl: "" })}>恢复全部来源</button>}</div>
+      </form>
+    </SettingsGroup>
+    <SettingsGroup title="AI 评分" hint="填一个 OpenRouter Key 即可自动评分与分类。不配置也能正常浏览优惠。">
+      {keyInput("openrouterKey", settings.openrouter, "OpenRouter Key")}
+      <div className="setting-row"><span>连接验证</span><button className="text-button" disabled={test.isPending || (!settings.openrouter.set && !settings.decision.set)} onClick={() => test.mutate("ai")}>{test.isPending && test.variables === "ai" ? "验证中…" : "测试 AI"}</button></div>
+    </SettingsGroup>
+    <SettingsGroup title="通知" hint="仅推送符合规则的新优惠，同一条不会重复发送。静默时段使用北京时间。">
+      {settings.pushProvider === "pushdeer" ? <div className="setting-row"><span>自建 PushDeer<small>连接由服务器管理</small></span><span className="badge">已启用</span></div> : keyInput("xizhiKey", settings.xizhi, "息知 Key")}
+      <form className="setting-row" onSubmit={e => { e.preventDefault(); save.mutate({ quietHours: draft.quietHours ?? settings.quietHours }); }}><label htmlFor="quietHours">夜间静默</label><div className="setting-control"><select id="quietHours" value={draft.quietHours ?? settings.quietHours} onChange={e => edit("quietHours", e.target.value)}><option value="23-8">23:00 – 08:00</option><option value="22-8">22:00 – 08:00</option><option value="off">不静默</option>{!["23-8", "22-8", "off"].includes(settings.quietHours) && <option value={settings.quietHours}>{settings.quietHours}</option>}</select><button className="text-button" disabled={save.isPending || draft.quietHours === undefined}>保存</button></div></form>
+      <div className="setting-row"><span>通知验证</span><button className="text-button" disabled={test.isPending || settings.pushProvider === "none"} onClick={() => test.mutate("push")}>{test.isPending && test.variables === "push" ? "发送中…" : "发送测试通知"}</button></div>
+    </SettingsGroup>
+    <details className="advanced"><summary>更多设置</summary>
+      <SettingsGroup title="抓取辅助" hint="仅在 LINUX DO 或 X 来源被限流时填写 Jina Key。">{keyInput("jinaKey", settings.jina, "Jina Key")}</SettingsGroup>
+      <SettingsGroup title="推送来源">{dashboard?.stats.sources.map(s => <label className="setting-row" key={s.key}><span>{s.name}</span><input className="switch" type="checkbox" checked={s.push} disabled={source.isPending} onChange={e => source.mutate({ key: s.key, enabled: e.target.checked })}/></label>)}</SettingsGroup>
+      <SettingsGroup title="X 账号" hint="每行一个 用户名:备注；清空并保存可恢复默认账号。"><form className="setting-stack" onSubmit={e => { e.preventDefault(); save.mutate({ xAccounts: draft.xAccounts ?? settings.xAccounts }); }}><label htmlFor="xAccounts">监听名单</label><textarea id="xAccounts" rows={5} maxLength={2000} value={draft.xAccounts ?? settings.xAccounts} onChange={e => edit("xAccounts", e.target.value)}/><button className="text-button" disabled={save.isPending || draft.xAccounts === undefined}>保存账号</button></form></SettingsGroup>
+      <SettingsGroup title="自定义 AI 接口" hint="使用兼容的决策接口时再填写。留空保存可恢复默认。">
+        {keyInput("decisionKey", settings.decision, "接口 Key")}
+        <form className="setting-stack" onSubmit={e => { e.preventDefault(); save.mutate({ decisionEndpoint: draft.decisionEndpoint ?? settings.decisionEndpoint, decisionModel: draft.decisionModel ?? settings.decisionModel }); }}><label htmlFor="decisionEndpoint">接口地址</label><input id="decisionEndpoint" type="url" maxLength={300} value={draft.decisionEndpoint ?? settings.decisionEndpoint} onChange={e => edit("decisionEndpoint", e.target.value)}/><label htmlFor="decisionModel">模型名称</label><input id="decisionModel" maxLength={200} value={draft.decisionModel ?? settings.decisionModel} onChange={e => edit("decisionModel", e.target.value)}/><button className="text-button" disabled={save.isPending || (draft.decisionEndpoint === undefined && draft.decisionModel === undefined)}>保存接口</button></form>
+      </SettingsGroup>
+    </details>
+  </div>;
 }
 
-function Spinner() {
-  return (
-    <svg aria-hidden="true" className="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
-      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-    </svg>
-  );
+function DealCard({ deal, onToggle, pending, watch }: { deal: Deal; onToggle: (deal: Deal, field: "favorite" | "claimed") => void; pending: boolean; watch?: Dashboard["stats"] }) {
+  const expired = deal.expiresAt !== null && deal.expiresAt <= Date.now();
+  const points = deal.aiScore === null ? null : Math.min(100, Math.max(0, Math.round(deal.aiScore * 200)));
+  return <article className={`deal-card${deal.claimed ? " is-claimed" : ""}`}>
+    <div className="card-top"><span className="category-label">{deal.category}</span><button className={`icon-button favorite${deal.favorite ? " selected" : ""}`} aria-label={`${deal.favorite ? "取消收藏" : "收藏"}：${deal.title}`} aria-pressed={deal.favorite} disabled={pending} onClick={() => onToggle(deal, "favorite")}><Icon name="star"/></button></div>
+    <h2><a href={deal.link} target="_blank" rel="noreferrer">{deal.title}</a></h2>
+    {deal.summary && <p className="deal-summary">{deal.summary}</p>}
+    <div className="deal-meta"><span>{deal.source}</span><span aria-hidden="true">·</span><time dateTime={deal.publishedAt ? new Date(deal.publishedAt).toISOString() : undefined}>{timeLabel(deal.publishedAt)}</time></div>
+    {watch ? <WatchDetails stats={watch}/> : <div className="deal-flags">{points !== null && <span className={`badge${points >= 60 ? " good" : ""}`}>AI {points}</span>}{deal.expiresAt !== null && <span className={`expiry${expired ? " destructive" : ""}`}>{expired ? "已过期" : `${new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" }).format(deal.expiresAt)} 到期`}</span>}</div>}
+    <footer className="card-actions"><button className="text-button claimed-button" aria-pressed={deal.claimed} disabled={pending} onClick={() => onToggle(deal, "claimed")}>{deal.claimed && <Icon name="check" size={16}/>} {deal.claimed ? "已领取" : "标记已领"}</button><a className="deal-link" href={deal.link} target="_blank" rel="noreferrer">{watch ? "查看原帖" : "查看优惠"}<Icon name="arrow" size={16}/></a></footer>
+  </article>;
 }
-
-function SkeletonList() {
-  return (
-    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-hidden="true">
-      {Array.from({ length: 6 }, (_, i) => (
-        <div key={i} className="animate-pulse rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
-          <div className="h-4 w-4/5 rounded bg-[var(--surface-alt)]" />
-          <div className="mt-2 h-3 w-full rounded bg-[var(--surface-alt)]" />
-          <div className="mt-1.5 h-3 w-2/3 rounded bg-[var(--surface-alt)]" />
-          <div className="mt-3 flex gap-1.5">
-            <div className="h-4 w-14 rounded bg-[var(--surface-alt)]" />
-            <div className="h-4 w-20 rounded bg-[var(--surface-alt)]" />
-          </div>
-          <div className="mt-3 h-8 w-full rounded bg-[var(--surface-alt)]" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function rankColor(rank: number): string {
-  if (rank === 1) return "text-lg text-amber-500";
-  if (rank === 2) return "text-lg text-zinc-400";
-  if (rank === 3) return "text-lg text-orange-700 dark:text-orange-400";
-  return "text-sm text-[var(--dim)]";
-}
-
-function Leaderboard({
-  deals,
-  onToggle,
-}: {
-  deals: Deal[];
-  onToggle: (id: number, field: "claimed" | "favorite", value: boolean) => void;
-}) {
-  return (
-    <ol
-      className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-sm"
-      aria-label="AI 价值排行榜"
-    >
-      {deals.map((d, i) => {
-        const score = d.aiScore ?? 0;
-        const t = aiTier(score);
-        const rank = i + 1;
-        const exp = expiryInfo(d.expiresAt);
-        return (
-          <li key={d.id} className="flex gap-3 border-b border-[var(--border)] px-3 py-3 last:border-b-0">
-            <span className={`w-7 shrink-0 pt-0.5 text-center font-bold tabular-nums ${rankColor(rank)}`}>{rank}</span>
-            <div className={`min-w-0 flex-1 ${d.claimed ? "opacity-60" : ""}`}>
-              <div className="flex items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <a
-                    href={d.link}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="line-clamp-2 text-[14px] font-semibold leading-snug text-[var(--text)] hover:underline"
-                  >
-                    {d.title}
-                  </a>
-                  <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--dim)]">
-                    <SourceLogo source={d.source} size={12} />
-                    <span className="truncate">{d.source}</span>
-                    <span>·</span>
-                    <span>{d.category}</span>
-                    <span>·</span>
-                    <PublishedAt ms={d.publishedAt} />
-                    {d.isNew && <span className="font-semibold text-[var(--text)]">· NEW</span>}
-                    {exp && !exp.past && (
-                      <span className={exp.urgent ? "font-semibold text-[var(--destructive)]" : ""}>
-                        · {exp.label}
-                        {exp.urgent ? " · 临期" : ""}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="flex w-14 shrink-0 flex-col items-end gap-1">
-                  <span className="text-lg font-bold leading-none tabular-nums text-[var(--text)]">{aiPoints(score)}</span>
-                  <span className={`whitespace-nowrap rounded px-1 text-[10px] font-medium ${t.cls}`}>{t.label}</span>
-                </div>
-              </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-alt)]">
-                <div
-                  className={`h-full rounded-full ${score >= 0.4 ? "bg-emerald-500" : score >= 0.3 ? "bg-amber-500" : "bg-zinc-400"}`}
-                  style={{ width: `${Math.max(4, aiPoints(score))}%` }}
-                />
-              </div>
-              <DealActions deal={d} onToggle={onToggle} compact />
-            </div>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-const secondaryBtn =
-  "inline-flex h-8 items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-medium text-[var(--text)] hover:bg-[var(--accent-soft)]";
 
 export function App() {
-  const queryClient = useQueryClient();
+  const qc = useQueryClient();
+  const [page, setPage] = useState<"feed" | "favorites" | "settings">("feed");
   const [search, setSearch] = useState("");
-  const [filters, setFilters] = useState<Filters>(loadFilters);
-  const { sourceFilter, category, onlyNew, view, hideNonDeal } = filters;
-  const patchFilters = (p: Partial<Filters>) => setFilters((f) => ({ ...f, ...p }));
-  const [showBackTop, setShowBackTop] = useState(false);
-  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
-  const autoRefreshed = useRef(false);
-  const searchRef = useRef<HTMLInputElement | null>(null);
-  const scrollerRef = useRef<HTMLElement | null>(null);
-
-  // 记住筛选条件（搜索词不记）
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(FILTERS_KEY, JSON.stringify(filters));
-    } catch {
-      /* 存储不可用时忽略 */
-    }
-  }, [filters]);
-
-  // 提示条 3.5 秒后自动消失
-  useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3500);
-    return () => window.clearTimeout(t);
-  }, [toast]);
-
+  const [source, setSource] = useState("");
+  const [category, setCategory] = useState("");
+  const [sort, setSort] = useState("latest");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const autoRefreshed = useRef<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const dashboard = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => api.getDashboard({}),
+    refetchInterval: query => query.state.data?.stats.watchUrl ? 60000 : false,
   });
-
   const refresh = useMutation({
     mutationFn: () => api.refreshDeals({}),
-    onSuccess: (data) => {
-      queryClient.setQueryData(["dashboard"], data);
-      setToast({
-        ok: true,
-        text: data.stats.newCount > 0 ? `抓取完成，新增 ${data.stats.newCount} 条` : "抓取完成，暂无新增",
-      });
+    onSuccess: data => {
+      qc.setQueryData(["dashboard"], data);
+      if (data.stats.watchUrl) {
+        const failed = data.stats.errors.length > 0;
+        setNotice({ ok: !failed, text: failed ? "帖子检查失败" : "已检查帖子" });
+      } else {
+        setNotice({ ok: true, text: data.stats.newCount ? `已更新，发现 ${data.stats.newCount} 条新优惠` : "已更新，暂无新优惠" });
+      }
     },
-    onError: () => setToast({ ok: false, text: "本轮刷新失败，请稍后再试" }),
+    onError: (e: Error) => setNotice({ ok: false, text: e.message }),
   });
-
-  // 乐观更新：点击立即生效，失败回滚
   const toggle = useMutation({
-    mutationFn: (args: { id: number; field: "claimed" | "favorite"; value: boolean }) =>
-      api.setDealState(args),
-    onMutate: async (args) => {
-      await queryClient.cancelQueries({ queryKey: ["dashboard"] });
-      const prev = queryClient.getQueryData<Dashboard>(["dashboard"]);
-      if (prev) {
-        queryClient.setQueryData<Dashboard>(["dashboard"], {
-          ...prev,
-          deals: prev.deals.map((d) => (d.id === args.id ? { ...d, [args.field]: args.value } : d)),
-        });
-      }
-      return { prev };
+    mutationFn: (args: { id: number; field: "favorite" | "claimed"; value: boolean }) => api.setDealState(args),
+    onMutate: async args => {
+      await qc.cancelQueries({ queryKey: ["dashboard"] });
+      const previous = qc.getQueryData<Dashboard>(["dashboard"]);
+      if (previous) qc.setQueryData<Dashboard>(["dashboard"], { ...previous, deals: previous.deals.map(d => d.id === args.id ? { ...d, [args.field]: args.value } : d) });
+      return { previous };
     },
-    onError: (_e, _a, c) => {
-      if (c?.prev) queryClient.setQueryData(["dashboard"], c.prev);
-      setToast({ ok: false, text: "保存失败，已恢复原状态" });
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+    onError: (_e, _a, context) => { if (context?.previous) qc.setQueryData(["dashboard"], context.previous); setNotice({ ok: false, text: "保存失败，请重试" }); },
+    onSettled: () => qc.invalidateQueries({ queryKey: ["dashboard"] }),
   });
-
-  const testPush = useMutation({
-    mutationFn: () => api.sendTestPush({}),
-    onSuccess: (data) =>
-      setToast({ ok: data.ok, text: data.ok ? "测试推送已发送，请查看推送客户端" : data.message }),
-    onError: () => setToast({ ok: false, text: "测试推送发送失败，请稍后再试" }),
-  });
-
-  // 推送来源开关（乐观更新）
-  const [pushPanel, setPushPanel] = useState(false);
-  const [settingsPanel, setSettingsPanel] = useState(false);
-  const setPushSource = useMutation({
-    mutationFn: (args: { key: string; enabled: boolean }) => api.setPushSource(args),
-    onMutate: async (args) => {
-      await queryClient.cancelQueries({ queryKey: ["dashboard"] });
-      const prev = queryClient.getQueryData<Dashboard>(["dashboard"]);
-      if (prev) {
-        queryClient.setQueryData<Dashboard>(["dashboard"], {
-          ...prev,
-          stats: {
-            ...prev.stats,
-            sources: prev.stats.sources.map((s) => (s.key === args.key ? { ...s, push: args.enabled } : s)),
-          },
-        });
-      }
-      return { prev };
-    },
-    onError: (_e, _a, c) => {
-      if (c?.prev) queryClient.setQueryData(["dashboard"], c.prev);
-      setToast({ ok: false, text: "保存失败，已恢复原状态" });
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
-  });
-
-  // 首次打开且库里还没有任何一轮抓取时，自动抓一轮。
   useEffect(() => {
-    if (dashboard.data && dashboard.data.stats.lastRunAt == null && !autoRefreshed.current && !refresh.isPending) {
-      autoRefreshed.current = true;
+    const stats = dashboard.data?.stats;
+    if (!stats) return;
+    const lastCheck = stats.watchUrl ? stats.watchCheckedAt : stats.lastRunAt;
+    const key = stats.watchUrl ?? "";
+    if (lastCheck == null && autoRefreshed.current !== key) {
+      autoRefreshed.current = key;
       refresh.mutate();
     }
-  }, [dashboard.data, refresh]);
-
-  // 快捷键：/ 聚焦搜索
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = document.activeElement;
-      const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
-      if (e.key === "/" && !typing) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  // 回到顶部：滚动容器可能是 window，也可能是外壳内层容器。
-  // scroll 事件不冒泡，但 document 捕获阶段能收到任意元素的滚动，直接从 target 读。
-  useEffect(() => {
-    let ticking = false;
-    const onScroll = (e: Event) => {
-      if (ticking) return;
-      ticking = true;
-      const t = e.target;
-      window.requestAnimationFrame(() => {
-        ticking = false;
-        let y: number;
-        let vh: number;
-        if (t instanceof HTMLElement && t !== document.documentElement) {
-          if (t.scrollHeight <= t.clientHeight + 4) return;
-          scrollerRef.current = t;
-          y = t.scrollTop;
-          vh = t.clientHeight;
-        } else {
-          scrollerRef.current = null;
-          y = window.scrollY;
-          vh = window.innerHeight;
-        }
-        setShowBackTop(y > vh * 0.9);
-      });
-    };
-    document.addEventListener("scroll", onScroll, { passive: true, capture: true });
-    return () => document.removeEventListener("scroll", onScroll, { capture: true });
-  }, []);
-
-  const scrollToTop = () => {
-    const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? "auto"
-      : "smooth";
-    (scrollerRef.current ?? window).scrollTo({ top: 0, behavior });
-  };
-
-  const stats = dashboard.data?.stats;
-  const allDeals = useMemo(() => dashboard.data?.deals ?? [], [dashboard.data]);
-  const hasRun = stats?.lastRunAt != null;
-  const errorBySource = useMemo(
-    () => new Map((stats?.errors ?? []).map((e) => [e.source, e.error])),
-    [stats],
-  );
-
-  const q = search.trim().toLowerCase();
-
-  // 先按搜索/来源/仅新增过滤，再统计各类别条数（显示在类别按钮上）
-  const { baseList, categoryCounts } = useMemo(() => {
-    const baseList = allDeals.filter(
-      (d) =>
-        (!q || d.title.toLowerCase().includes(q) || d.summary.toLowerCase().includes(q)) &&
-        (!sourceFilter || d.source === sourceFilter) &&
-        (!onlyNew || d.isNew),
-    );
-    const categoryCounts = new Map<string, number>([
-      ["全部", hideNonDeal ? baseList.filter((d) => !NON_DEAL.has(d.category)).length : baseList.length],
-      ["我的收藏", baseList.filter((d) => d.favorite).length],
-    ]);
-    for (const d of baseList) categoryCounts.set(d.category, (categoryCounts.get(d.category) ?? 0) + 1);
-    return { baseList, categoryCounts };
-  }, [allDeals, q, sourceFilter, onlyNew, hideNonDeal]);
-
-  const [xHandleFilter, setXHandleFilter] = useState<string | null>(null);
-  const inXView = category === "X 博主" || sourceFilter === "X 博主监听";
-
-  const matchesXHandle = (d: Deal, handle: string): boolean => {
-    const h = handle.toLowerCase();
-    return (
-      d.link.toLowerCase().includes(`/${h}/status/`) ||
-      d.summary.toLowerCase().startsWith(`@${h}：`) ||
-      d.summary.toLowerCase().includes(`@${h}`)
-    );
-  };
-
-  const filtered = useMemo(() => {
-    const list = baseList.filter((d) => {
-      const catOk =
-        category === "我的收藏"
-          ? d.favorite
-          : category === "全部"
-            ? !(hideNonDeal && NON_DEAL.has(d.category))
-            : d.category === category;
-      if (!catOk) return false;
-      if (inXView && xHandleFilter) return matchesXHandle(d, xHandleFilter);
-      return true;
-    });
-    // 已领的沉底，其余保持服务端的新鲜度排序。
-    const byPublished = [...list].sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
-    return [...byPublished.filter((d) => !d.claimed), ...byPublished.filter((d) => d.claimed)];
-  }, [baseList, category, hideNonDeal, inXView, xHandleFilter]);
-
-  const filtersActive = q !== "" || sourceFilter != null || category !== "全部" || onlyNew || (inXView && xHandleFilter != null);
-  const clearFilters = () => {
-    setSearch("");
-    setXHandleFilter(null);
-    setFilters({ ...DEFAULT_FILTERS, view });
-  };
-
-  // 排行榜：当前筛选下已有 AI 分的条目，按分数高→低，取前 50
-  const ranked = useMemo(
-    () =>
-      filtered
-        .filter((d) => d.aiScore != null)
-        .sort((a, b) => (b.aiScore ?? 0) - (a.aiScore ?? 0))
-        .slice(0, 50),
-    [filtered],
-  );
-  const unscoredInView = filtered.some((d) => d.aiScore == null);
-
-  const scoreNow = useMutation({
-    mutationFn: () => api.scoreDeals({}),
-    onSuccess: (data) => {
-      queryClient.setQueryData(["dashboard"], data);
-      setToast({
-        ok: true,
-        text: data.stats.aiPending > 0 ? `已评分，还剩 ${data.stats.aiPending} 条待评` : "AI 评分完成",
-      });
-    },
-    onError: () => setToast({ ok: false, text: "AI 评分失败，请稍后再试" }),
-  });
-
-  const refreshing = refresh.isPending;
-  const newCount = stats?.newCount ?? 0;
-
-  return (
-    <div className="min-h-screen bg-[var(--bg)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <main className="mx-auto w-full max-w-2xl px-4 pb-24 lg:max-w-5xl">
-        {/* 标题、操作与概况（可滚走） */}
-        <header className="pt-6">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)] sm:text-3xl">每日优惠情报</h1>
-            <div className="flex flex-wrap justify-end gap-1.5">
-              <SessionButton />
-              <button
-                type="button"
-                disabled={testPush.isPending}
-                onClick={() => testPush.mutate()}
-                title="通过已配置的 PushDeer 或息知发送测试推送"
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium text-[var(--dim)] transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--text)] disabled:pointer-events-none disabled:opacity-50"
-              >
-                {testPush.isPending && <Spinner />}
-                测试推送
-              </button>
-              <button
-                type="button"
-                aria-expanded={pushPanel}
-                onClick={() => setPushPanel((v) => !v)}
-                title="选择哪些网站的优惠推送到微信"
-                className={`inline-flex h-9 items-center justify-center rounded-md px-3 text-sm font-medium transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--text)] ${pushPanel ? "bg-[var(--accent-soft)] text-[var(--text)]" : "text-[var(--dim)]"}`}
-              >
-                推送来源
-              </button>
-              <button
-                type="button"
-                aria-expanded={settingsPanel}
-                onClick={() => setSettingsPanel((v) => !v)}
-                title="填写推送 / AI 等密钥"
-                className={`inline-flex h-9 items-center justify-center rounded-md px-3 text-sm font-medium transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--text)] ${settingsPanel ? "bg-[var(--accent-soft)] text-[var(--text)]" : "text-[var(--dim)]"}`}
-              >
-                设置
-              </button>
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={() => refresh.mutate()}
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-4 text-sm font-medium text-[var(--accent-foreground)] shadow transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-60"
-              >
-                {refreshing && <Spinner />}
-                {refreshing ? "抓取中…" : "立即刷新"}
-              </button>
-            </div>
-          </div>
-
-          <p className="mt-2 text-sm text-[var(--dim)]">
-            {!hasRun || stats == null ? (
-              refreshing ? "首次抓取中，耗时取决于来源响应和 AI 评分…" : "尚未抓取 · 点「立即刷新」获取最新优惠"
-            ) : (
-              <>
-                更新于 {fmtTime(stats.lastRunAt!)} · {stats.okSources}/{stats.totalSources} 来源正常 · 在架 {stats.onShelf} 条 ·{" "}
-                {newCount > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => patchFilters({ onlyNew: !onlyNew })}
-                    title="点击切换「仅看本轮新增」"
-                    className="font-semibold text-[var(--text)] underline decoration-dotted underline-offset-4 hover:decoration-solid"
-                  >
-                    本轮新增 {newCount} 条
-                  </button>
-                ) : (
-                  "本轮无新增"
-                )}
-              </>
-            )}
-          </p>
-
-          {settingsPanel && <SettingsPanel onToast={setToast} />}
-
-          {pushPanel && stats != null && (
-            <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium text-[var(--text)]">微信推送哪些网站</p>
-                <span className="text-xs text-[var(--dim)]">
-                  已选 {stats.sources.filter((s) => s.push).length}/{stats.sources.length} · 只影响推送，不影响页面展示
-                </span>
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {stats.sources.map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    role="switch"
-                    aria-checked={s.push}
-                    onClick={() => setPushSource.mutate({ key: s.key, enabled: !s.push })}
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
-                      s.push
-                        ? "border-transparent bg-[var(--accent)] text-[var(--accent-foreground)]"
-                        : "border-[var(--border)] text-[var(--dim)] line-through decoration-1 hover:text-[var(--text)]"
-                    }`}
-                  >
-                    <SourceLogo source={s.name} size={14} />
-                    {s.push ? "✓ " : ""}
-                    {s.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 来源：健康状态 + 在架数，同时就是来源筛选（原来的状态行与来源筛选合并） */}
-          {stats != null && stats.sources.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="按来源筛选">
-              {stats.sources.map((s) => {
-                const active = sourceFilter === s.name;
-                const err = errorBySource.get(s.name);
-                return (
-                  <button
-                    key={s.name}
-                    type="button"
-                    aria-pressed={active}
-                    title={s.ok ? `只看 ${s.name}` : `抓取异常：${err ?? "未知错误"}`}
-                    onClick={() => patchFilters({ sourceFilter: active ? null : s.name })}
-                    className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors ${
-                      active
-                        ? "border-transparent bg-[var(--accent)] text-[var(--accent-foreground)]"
-                        : s.ok
-                          ? "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:text-[var(--text)]"
-                          : "border-[var(--destructive)] bg-[var(--surface)] text-[var(--destructive)]"
-                    }`}
-                  >
-                    <SourceLogo source={s.name} size={14} />
-                    <span>{s.name}</span>
-                    <span className="tabular-nums opacity-80">{s.ok ? s.count : "异常"}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </header>
-
-        {/* 粘性工具栏：只放搜索 + 类别，保持紧凑 */}
-        <div className="sticky top-0 z-30 -mx-4 mt-4 border-b border-[var(--border)] px-4 pb-2 pt-3 backdrop-blur-md [background-color:color-mix(in_srgb,var(--bg)_92%,transparent)]">
-          <div className="mb-2.5 flex items-center gap-2">
-            <div className="inline-flex rounded-lg bg-[var(--surface-alt)] p-0.5" role="tablist" aria-label="视图">
-              {(
-                [
-                  ["list", "全部优惠"],
-                  ["rank", "AI 排行榜"],
-                ] as const
-              ).map(([v, label]) => (
-                <button
-                  key={v}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === v}
-                  onClick={() => patchFilters({ view: v })}
-                  className={`h-7 rounded-md px-3 text-[13px] font-medium transition-colors ${
-                    view === v
-                      ? "bg-[var(--surface)] text-[var(--text)] shadow-sm"
-                      : "text-[var(--dim)] hover:text-[var(--text)]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {stats?.aiEnabled && stats.aiPending > 0 && (
-              <button
-                type="button"
-                disabled={scoreNow.isPending || refreshing}
-                onClick={() => scoreNow.mutate()}
-                className="ml-auto inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-[var(--dim)] hover:bg-[var(--accent-soft)] hover:text-[var(--text)] disabled:opacity-50"
-              >
-                {scoreNow.isPending && <Spinner />}
-                {stats.aiPending} 条待 AI 评分
-              </button>
-            )}
-          </div>
-          <div className="relative">
-            <svg
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--dim)]"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-            >
-              <circle cx="11" cy="11" r="7" />
-              <path d="m20 20-3.5-3.5" />
-            </svg>
-            <input
-              ref={searchRef}
-              type="text"
-              inputMode="search"
-              enterKeyHint="search"
-              aria-label="搜索优惠"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setSearch("");
-                  e.currentTarget.blur();
-                }
-              }}
-              placeholder="搜标题或简介，如 会员 / 网盘 / 喜加一"
-              className="flex h-10 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] py-2 pl-9 pr-9 text-base text-[var(--text)] shadow-sm transition-colors placeholder:text-[var(--dim)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)] focus:ring-offset-1 focus:ring-offset-[var(--bg)]"
-            />
-            {search ? (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => {
-                  setSearch("");
-                  searchRef.current?.focus();
-                }}
-                className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--dim)] hover:bg-[var(--accent-soft)] hover:text-[var(--text)]"
-              >
-                ✕
-              </button>
-            ) : (
-              <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-[var(--border)] px-1.5 text-[11px] text-[var(--dim)] sm:block">
-                /
-              </kbd>
-            )}
-          </div>
-
-          {/* 类别：手机横滑一行，桌面换行；按钮带条数 */}
-          <div className="-mx-4 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0">
-            {CATEGORIES.map((c) => {
-              const n = categoryCounts.get(c) ?? 0;
-              if (n === 0 && c !== category && c !== "全部" && c !== "X 博主" && c !== "我的收藏") return null;
-              return (
-                <Chip
-                  key={c}
-                  label={`类别：${c}`}
-                  active={category === c}
-                  onClick={() => {
-                    if (c !== "X 博主") setXHandleFilter(null);
-                    patchFilters({ category: c });
-                  }}
-                >
-                  {c}
-                  <span className={`tabular-nums ${n === 0 ? "opacity-40" : "opacity-60"}`}>{n}</span>
-                </Chip>
-              );
-            })}
-            <Chip label="只看本轮新增" active={onlyNew} onClick={() => patchFilters({ onlyNew: !onlyNew })}>
-              仅新增
-            </Chip>
-          </div>
-
-          {/* 当前结果与筛选摘要 */}
-          <div className="mt-2 flex min-h-5 flex-wrap items-center gap-x-2 text-xs text-[var(--dim)]" aria-live="polite">
-            <span>
-              共 <span className="font-semibold tabular-nums text-[var(--text)]">{filtered.length}</span> 条
-            </span>
-            {sourceFilter && (
-              <button
-                type="button"
-                onClick={() => patchFilters({ sourceFilter: null })}
-                className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--text)]"
-              >
-                来源：{sourceFilter} ✕
-              </button>
-            )}
-            {inXView && xHandleFilter && (
-              <button
-                type="button"
-                onClick={() => setXHandleFilter(null)}
-                className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--text)]"
-              >
-                博主：@{xHandleFilter} ✕
-              </button>
-            )}
-            {category === "全部" && (
-              <button
-                type="button"
-                onClick={() => patchFilters({ hideNonDeal: !hideNonDeal })}
-                className="rounded px-1 underline decoration-dotted underline-offset-2 hover:text-[var(--text)]"
-              >
-                {hideNonDeal
-                  ? `已隐藏讨论/交易帖 ${baseList.filter((d) => NON_DEAL.has(d.category)).length} 条，显示`
-                  : "隐藏讨论/交易帖"}
-              </button>
-            )}
-            {filtersActive && (
-              <button type="button" onClick={clearFilters} className="ml-auto font-medium text-[var(--text)] underline underline-offset-2">
-                清除筛选
-              </button>
-            )}
-          </div>
+  }, [dashboard.data, refresh.mutate]);
+  useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 6000); return () => window.clearTimeout(timer); }, [notice]);
+  const data = dashboard.data;
+  const watch = data && page === "feed" && data.stats.watchUrl ? data.stats : undefined;
+  const watchedDeal = watch ? data?.deals.find(d => d.link === watch.watchUrl) : undefined;
+  const onToggle = (deal: Deal, field: "favorite" | "claimed") => toggle.mutate({ id: deal.id, field, value: !deal[field] });
+  const categories = useMemo(() => [...new Set((data?.deals ?? []).map(d => d.category))].sort(), [data]);
+  const visible = useMemo(() => {
+    const term = search.trim().toLocaleLowerCase();
+    return (data?.deals ?? []).filter(d =>
+      (page !== "favorites" || d.favorite) && (!source || d.source === source) &&
+      (category ? d.category === category : page === "favorites" || !NON_DEALS.has(d.category)) &&
+      (!term || `${d.title} ${d.summary} ${d.source}`.toLocaleLowerCase().includes(term))
+    ).sort((a, b) => sort === "value" ? (b.aiScore ?? -1) - (a.aiScore ?? -1) || (b.publishedAt ?? 0) - (a.publishedAt ?? 0) : (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
+  }, [data, page, search, source, category, sort]);
+  const navigate = (next: typeof page) => { setPage(next); setSearch(""); setSource(""); setCategory(""); window.scrollTo({ top: 0 }); requestAnimationFrame(() => heading.current?.focus({ preventScroll: true })); };
+  const reset = () => { setSearch(""); setSource(""); setCategory(""); setSort("latest"); };
+  return <div className="app">
+    <a className="skip-link" href="#main">跳到内容</a>
+    <header className="app-header"><div className="header-inner"><a className="brand" href="./" onClick={e => { e.preventDefault(); navigate("feed"); }}><span className="brand-icon"><Icon name="radar" size={24}/></span><span>Deal Radar</span></a><div className="header-actions"><button className={`icon-button${page === "settings" ? " active" : ""}`} aria-label="设置" aria-pressed={page === "settings"} onClick={() => navigate(page === "settings" ? "feed" : "settings")}><Icon name="settings"/></button><SessionButton/></div></div></header>
+    <main id="main" className="main-content">
+      {page === "settings" ? <><button className="text-button back-button" onClick={() => navigate("feed")}><Icon name="back" size={18}/>返回优惠</button><div className="page-heading"><h1 ref={heading} tabIndex={-1}>设置</h1><p>按需开启，让优惠主动找到你。</p></div><SettingsPage dashboard={data} onNotice={setNotice}/></> : <>
+        <div className="page-heading feed-heading"><div>
+          {!watch && <span className="eyebrow">每天，发现一点好东西</span>}
+          <h1 ref={heading} tabIndex={-1}>{watch ? "帖子监控" : page === "favorites" ? "我的收藏" : "值得一看的优惠"}</h1>
+          {!watch && <p>{page === "favorites" ? "留住感兴趣的，下次接着看。" : "散落各处的好价，在这里一起看。"}</p>}
+        </div><button className="primary-button" onClick={() => refresh.mutate()} disabled={refresh.isPending || dashboard.isPending}><span className={refresh.isPending ? "spinning" : ""}><Icon name="refresh" size={18}/></span>{watch ? refresh.isPending ? "正在检查…" : "检查修改" : refresh.isPending ? "正在更新…" : "更新优惠"}</button></div>
+        <div className="collection-bar">
+          <nav className="segmented" aria-label="内容视图">
+            <button aria-pressed={page === "feed"} onClick={() => navigate("feed")}>{data?.stats.watchUrl ? "监控" : "最新优惠"}</button>
+            <button aria-pressed={page === "favorites"} onClick={() => navigate("favorites")}>我的收藏<span className="count">{data?.deals.filter(d => d.favorite).length ?? 0}</span></button>
+          </nav>
+          <span className="last-updated">{watch
+            ? watch.watchCheckedAt && `检查于 ${timeLabel(watch.watchCheckedAt)}`
+            : refresh.isPending ? "正在采集与评分，请稍候" : data?.stats.lastRunAt ? `更新于 ${timeLabel(data.stats.lastRunAt)}` : "首次更新需要一点时间"}</span>
         </div>
-
-        {/* X 博主主页监听栏：进入「X 博主」分类或「X 博主监听」来源时展示监听账号列表与快捷筛选 */}
-        {inXView && stats?.xAccounts && stats.xAccounts.length > 0 && (
-          <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text)]">
-                <SourceLogo source="X 博主监听" size={15} />
-                <span>X 博主主页监听（额度重置 / 限时免费 / 福利动态）</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsPanel(true);
-                  scrollToTop();
-                }}
-                className="text-xs font-medium text-[var(--dim)] underline decoration-dotted underline-offset-2 hover:text-[var(--text)]"
-              >
-                管理监听博主
-              </button>
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                aria-pressed={xHandleFilter == null}
-                onClick={() => setXHandleFilter(null)}
-                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
-                  xHandleFilter == null
-                    ? "border-transparent bg-[var(--accent)] text-[var(--accent-foreground)]"
-                    : "border-[var(--border)] bg-[var(--bg)] text-[var(--dim)] hover:text-[var(--text)]"
-                }`}
-              >
-                全部博主
-              </button>
-              {stats.xAccounts.map((acc) => {
-                const active = xHandleFilter?.toLowerCase() === acc.handle.toLowerCase();
-                const count = baseList.filter((d) => d.category === "X 博主" && matchesXHandle(d, acc.handle)).length;
-                return (
-                  <div key={acc.handle} className="inline-flex items-center">
-                    <button
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setXHandleFilter(active ? null : acc.handle)}
-                      title={`只看 ${acc.label} (@${acc.handle})`}
-                      className={`inline-flex h-7 items-center gap-1 rounded-l-md border px-2 text-xs font-medium transition-colors ${
-                        active
-                          ? "border-transparent bg-[var(--accent)] text-[var(--accent-foreground)]"
-                          : "border-[var(--border)] bg-[var(--bg)] text-[var(--dim)] hover:text-[var(--text)]"
-                      }`}
-                    >
-                      <span>{acc.label}</span>
-                      <span className="opacity-70">@{acc.handle}</span>
-                      <span className="tabular-nums opacity-80">{count}</span>
-                    </button>
-                    <a
-                      href={`https://x.com/${acc.handle}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      title={`打开 @${acc.handle} 的 X 主页`}
-                      className="inline-flex h-7 items-center justify-center rounded-r-md border border-l-0 border-[var(--border)] bg-[var(--bg)] px-1.5 text-[11px] text-[var(--dim)] hover:bg-[var(--accent-soft)] hover:text-[var(--text)]"
-                    >
-                      ↗
-                    </a>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* 列表：手机单列，≥1024px 双列 */}
-        <section className="mt-4" aria-label="优惠列表" aria-busy={dashboard.isPending || refreshing}>
-          {dashboard.isPending || (!hasRun && refreshing) ? (
-            <SkeletonList />
-          ) : dashboard.isError ? (
-            <div className="py-12 text-center">
-              <p className="text-sm text-[var(--destructive)]">加载失败：{dashboard.error.message}</p>
-              <button type="button" onClick={() => dashboard.refetch()} className={`mt-3 ${secondaryBtn}`}>
-                重试
-              </button>
-            </div>
-          ) : view === "rank" ? (
-            !stats?.aiEnabled ? (
-              <p className="py-12 text-center text-sm text-[var(--dim)]">
-                AI 排行榜未开启：点右上角「设置」填写 OpenRouter Key（免费）即可，无需重启。
-              </p>
-            ) : ranked.length === 0 ? (
-              <div className="py-12 text-center">
-                <p className="text-sm text-[var(--dim)]">
-                  {filtered.length === 0 ? "没有符合当前筛选的优惠。" : "这些优惠还没有 AI 评分。"}
-                </p>
-                {filtered.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => scoreNow.mutate()}
-                    disabled={scoreNow.isPending}
-                    className={`mt-3 ${secondaryBtn}`}
-                  >
-                    {scoreNow.isPending ? "评分中…" : "立即 AI 评分"}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
-                <p className="mb-2 text-xs text-[var(--dim)]">
-                  按 AI 价值分排序，前 {ranked.length} 条{unscoredInView ? " · 部分条目尚未评分" : ""}
-                </p>
-                <Leaderboard deals={ranked} onToggle={(id, field, value) => toggle.mutate({ id, field, value })} />
-              </>
-            )
-          ) : filtered.length === 0 ? (
-            <div className="py-12 text-center">
-              <p className="text-sm text-[var(--dim)]">
-                {allDeals.length === 0
-                  ? "暂无在架优惠，点「立即刷新」抓取一轮。"
-                  : category === "我的收藏" && !q
-                    ? "还没有收藏，点卡片上的「☆ 收藏」把想留着的优惠存起来。"
-                    : "没有符合当前筛选的优惠。"}
-              </p>
-              {filtersActive && allDeals.length > 0 && (
-                <button type="button" onClick={clearFilters} className={`mt-3 ${secondaryBtn}`}>
-                  清除全部筛选
-                </button>
-              )}
-            </div>
-          ) : (
-            <div
-              className={`grid grid-cols-1 gap-3 transition-opacity lg:grid-cols-2 ${refreshing ? "opacity-70" : ""}`}
-            >
-              {filtered.map((deal) => (
-                <DealCard
-                  key={deal.id}
-                  deal={deal}
-                  onToggle={(id, field, value) => toggle.mutate({ id, field, value })}
-                />
-              ))}
-            </div>
-          )}
-        </section>
-      </main>
-
-      {/* 提示条：自动消失 */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed bottom-6 left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg px-4 py-2.5 text-sm font-medium shadow-lg ${
-            toast.ok ? "bg-[var(--accent)] text-[var(--accent-foreground)]" : "bg-[var(--destructive)] text-white"
-          }`}
-        >
-          {toast.text}
-        </div>
-      )}
-
-      {/* 回到顶部 */}
-      {showBackTop && (
-        <button
-          type="button"
-          aria-label="回到顶部"
-          onClick={scrollToTop}
-          className="fixed bottom-6 right-4 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-lg transition-all hover:bg-[var(--accent-soft)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)] focus:ring-offset-2 focus:ring-offset-[var(--bg)] lg:right-6"
-        >
-          <svg
-            aria-hidden="true"
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M12 19V5" />
-            <path d="m5 12 7-7 7 7" />
-          </svg>
-        </button>
-      )}
-    </div>
-  );
+        {watch ? <div className="watch-content" aria-busy={refresh.isPending}>
+          {watchedDeal ? <DealCard deal={watchedDeal} pending={toggle.isPending} onToggle={onToggle} watch={watch}/> :
+            <article className="watch-placeholder">
+              <h2><a className="text-button" href={watch.watchUrl} target="_blank" rel="noreferrer">查看监控原帖<Icon name="arrow" size={16}/></a></h2>
+              <WatchDetails stats={watch}/>
+            </article>}
+        </div> : <>
+        <div className="filter-bar"><label className="search-field"><Icon name="search" size={18}/><input type="search" aria-label="搜索优惠" placeholder="搜索感兴趣的优惠" value={search} onChange={e => setSearch(e.target.value)}/></label><div className="filter-selects"><label><span className="sr-only">来源</span><select value={source} onChange={e => setSource(e.target.value)}><option value="">全部来源</option>{data?.stats.sources.map(s => <option key={s.key} value={s.name}>{s.name}</option>)}</select></label><label><span className="sr-only">类别</span><select value={category} onChange={e => setCategory(e.target.value)}><option value="">全部类别</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label><label><span className="sr-only">排序</span><select value={sort} onChange={e => setSort(e.target.value)}><option value="latest">最新发布</option><option value="value">AI 价值优先</option></select></label></div></div>
+        <div className="results-heading"><span aria-live="polite">{visible.length} 条优惠</span>{(search || source || category || sort !== "latest") && <button className="text-button" onClick={reset}>重置筛选</button>}</div>
+        {dashboard.isError && <div className="inline-error" role="alert">加载失败，请检查连接。<button className="text-button" onClick={() => dashboard.refetch()}>重试</button></div>}
+        {dashboard.isPending ? <div className="deal-grid" role="status" aria-label="正在加载优惠">{Array.from({ length: 6 }, (_, i) => <div className="skeleton" key={i}><span/><span/><span/></div>)}</div> : visible.length ? <div className="deal-grid" aria-busy={refresh.isPending}>{visible.map(d => <DealCard key={d.id} deal={d} pending={toggle.isPending} onToggle={onToggle}/>)}</div> : !dashboard.isError && <div className="empty-state"><Icon name={page === "favorites" ? "star" : "search"} size={36}/><h2>{page === "favorites" && !search && !source && !category ? "收藏第一条优惠" : refresh.isPending ? "正在寻找好优惠" : "暂时没有匹配的优惠"}</h2><p>{page === "favorites" ? "点击优惠右上角的星标，就能在这里找到它。" : "可以调整筛选条件，或稍后更新看看。"}</p>{(search || source || category) && <button className="text-button" onClick={reset}>清除筛选</button>}</div>}
+        {data && <details className="source-health"><summary>来源状态 · {data.stats.okSources}/{data.stats.totalSources} 可用</summary><ul>{data.stats.sources.map(s => <li key={s.key}><span>{s.name}</span><span className={s.ok ? "" : "destructive"}>{s.ok ? `${s.count} 条` : data.stats.errors.find(e => e.source === s.name)?.error ?? "等待采集"}</span></li>)}</ul></details>}
+        </>}
+      </>}
+      <footer className="app-footer"><span>Deal Radar</span><span>好优惠，少一点打扰。</span></footer>
+    </main>
+    {notice && <div className={`notice${notice.ok ? "" : " error"}`} role={notice.ok ? "status" : "alert"}><span>{notice.text}</span><button aria-label="关闭提示" onClick={() => setNotice(null)}>×</button></div>}
+  </div>;
 }
