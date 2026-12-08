@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { SessionButton } from "./SessionButton";
+import appinnLogo from "./assets/appinn.jpg";
+import ghxiLogo from "./assets/ghxi.png";
+import iplaysoftLogo from "./assets/iplaysoft.png";
+import linuxdoLogo from "./assets/linuxdo.png";
+import nodeseekLogo from "./assets/nodeseek.png";
+import v2exLogo from "./assets/v2ex.jpg";
 
 type Dashboard = ApiResponse<typeof api, "getDashboard">;
 type Deal = Dashboard["deals"][number];
@@ -10,9 +16,29 @@ type Notice = { ok: boolean; text: string };
 type KeyField = "openrouterKey" | "xizhiKey" | "jinaKey" | "decisionKey";
 const NON_DEALS = new Set(["交易/求购", "讨论/资讯"]);
 
-function Icon({ name, size = 20 }: { name: "radar" | "search" | "star" | "refresh" | "settings" | "back" | "arrow" | "check"; size?: number }) {
-  const paths = { radar: <><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="m12 12 7-7"/></>, search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></>, star: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/>, refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></>, settings: <><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></>, back: <path d="m14 6-6 6 6 6"/>, arrow: <path d="M6 18 18 6M7 6h11v11"/>, check: <path d="m5 12 4 4L19 6"/> };
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
+const icons = {
+  radar: <><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="m12 12 7-7"/></>,
+  search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></>,
+  star: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/>,
+  refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></>,
+  settings: <><path d="M4 7h2m6 0h8M4 17h8m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></>,
+  arrow: <path d="M6 18 18 6M7 6h11v11"/>,
+  check: <path d="m5 12 4 4L19 6"/>,
+  signal: <path d="M3 12h4l3-7 4 14 3-7h4"/>,
+  clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
+  tag: <><path d="M5 5h7l8 8-7 7-8-8z"/><circle cx="9" cy="9" r="1"/></>,
+  chevrons: <path d="m8 10 4-4 4 4m-8 4 4 4 4-4"/>,
+  down: <path d="m6 9 6 6 6-6"/>,
+  close: <path d="m6 6 12 12M18 6 6 18"/>,
+  gift: <path d="M4 10h16v4H4zm1 4v6h14v-6m-7 6V10m0 0C10 4 5 4 6 7c.5 1.5 3 3 6 3Zm0 0c2-6 7-6 6-3-.5 1.5-3 3-6 3Z"/>,
+  game: <path d="M8 7h8c2 0 3.5 1.5 4 3.5l1 4.5c.5 2.5-2 4-4 2l-2-2H9l-2 2c-2 2-4.5.5-4-2l1-4.5C4.5 8.5 6 7 8 7Zm0 3v4m-2-2h4m5 0h.01m3-1h.01"/>,
+  cloud: <path d="M7 18a4.5 4.5 0 0 1-.7-8.95 5.5 5.5 0 0 1 10.6 1.1A4 4 0 1 1 18 18Z"/>,
+  sparkles: <path d="M10 3c0 5-2 7-7 7 5 0 7 2 7 7 0-5 2-7 7-7-5 0-7-2-7-7Zm8 11c0 2.8-1.2 4-4 4 2.8 0 4 1.2 4 4 0-2.8 1.2-4 4-4-2.8 0-4-1.2-4-4Z"/>,
+  bell: <path d="M18 9a6 6 0 0 0-12 0c0 5-1 6-2 7h16c-1-1-2-2-2-7Zm-8 10a2 2 0 0 0 4 0"/>,
+};
+
+function Icon({ name, size = 20 }: { name: keyof typeof icons; size?: number }) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{icons[name]}</svg>;
 }
 
 function timeLabel(value: number | null) {
@@ -28,20 +54,26 @@ function WatchDetails({ stats }: { stats: Dashboard["stats"] }) {
   const event = stats.watchEvent;
   const error = stats.errors[0]?.error;
   const labels = { title: "标题已修改", body: "首帖正文已修改", both: "标题和首帖正文已修改", edit: "帖子已编辑" };
-  return <div className="watch-details" aria-live="polite">
-    <h3>最近修改</h3>
-    {event ? <p><strong>{labels[event.kind]}</strong><br/>
-      {event.timeSource === "site" ? "原站修改时间" : "检测时间"}{" "}
-      <time dateTime={new Date(event.at).toISOString()}>
-        {new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(event.at)}
-      </time>
-    </p> : <p>{stats.watchCheckedAt == null ? "等待首次检查" : error ? "暂无可显示的修改记录" : "暂未发现修改"}</p>}
-    {error && <p className="destructive">检查失败。{error}</p>}
-  </div>;
+  return <section className="watch-details surface" aria-live="polite" aria-labelledby="watch-event-heading">
+    <span className="symbol-tile"><Icon name="clock" size={22}/></span>
+    <h2 id="watch-event-heading">最近修改</h2>
+    {event ? <>
+      <p className="event-label">{labels[event.kind]}</p>
+      <p className="event-time">
+        {event.timeSource === "site" ? "原站修改时间" : "检测时间"}{" "}
+        <time dateTime={new Date(event.at).toISOString()}>{new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(event.at)}</time>
+      </p>
+    </> : <p className="event-label">{stats.watchCheckedAt == null ? "等待首次检查" : error ? "暂无修改记录" : "暂未发现修改"}</p>}
+    {error && <div className="watch-error"><strong>检查失败</strong><p>{error}</p></div>}
+  </section>;
 }
 
-function SettingsGroup({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
-  return <section className="settings-group"><h2>{title}</h2><div className="group-surface">{children}</div>{hint && <p className="group-hint">{hint}</p>}</section>;
+function SettingsGroup({ title, hint, icon, children }: { title: string; hint?: string; icon?: keyof typeof icons; children: ReactNode }) {
+  return <section className="settings-group">
+    <h2>{icon && <Icon name={icon} size={18}/>} {title}</h2>
+    <div className="group-surface">{children}</div>
+    {hint && <p className="group-hint">{hint}</p>}
+  </section>;
 }
 
 function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice: (v: Notice) => void }) {
@@ -70,7 +102,7 @@ function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice
     onError: (e: Error) => onNotice({ ok: false, text: e.message }),
   });
   if (query.isPending) return <div className="empty-state" role="status">正在读取设置…</div>;
-  if (!query.data) return <div className="empty-state" role="alert"><h2>设置暂时无法加载</h2><button onClick={() => query.refetch()}>重新加载</button></div>;
+  if (!query.data) return <div className="empty-state surface" role="alert"><h2>设置暂时无法加载</h2><button className="text-button" onClick={() => query.refetch()}>重新加载</button></div>;
   const settings = query.data;
   const edit = (key: string, value: string) => setDraft(d => ({ ...d, [key]: value }));
   const keyInput = (field: KeyField, status: Settings["openrouter"], label: string) => <form className="setting-row" onSubmit={e => { e.preventDefault(); if (draft[field]?.trim()) save.mutate({ [field]: draft[field] }); }}>
@@ -78,25 +110,25 @@ function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice
     <div className="setting-control"><input id={field} type="password" autoComplete="new-password" value={draft[field] ?? ""} placeholder={status.set ? "输入新密钥以替换" : "粘贴密钥"} onChange={e => edit(field, e.target.value)} maxLength={300}/><button className="text-button" disabled={save.isPending || !draft[field]?.trim()}>保存</button>{status.set && <button type="button" className="text-button destructive" disabled={save.isPending} onClick={() => save.mutate({ [field]: "" })}>移除</button>}</div>
   </form>;
   return <div className="settings-content">
-    <SettingsGroup title="指定帖子监控" hint="填写一个帖子地址后，更新时只抓取这个帖子；清空并保存即可恢复全部来源。">
+    <SettingsGroup title="指定帖子监控" icon="radar" hint="开启后只检查这个帖子。可随时恢复全部来源。">
       <form className="setting-stack" onSubmit={e => { e.preventDefault(); save.mutate({ watchUrl: draft.watchUrl ?? settings.watchUrl }); }}>
         <label htmlFor="watchUrl">帖子地址<small>{settings.watchUrl ? "已启用单帖监控" : "未启用"}</small></label>
         <input id="watchUrl" type="url" inputMode="url" maxLength={500} placeholder="https://example.com/topic/123" value={draft.watchUrl ?? settings.watchUrl} onChange={e => edit("watchUrl", e.target.value)} />
         <div className="setting-control"><button className="text-button" disabled={save.isPending || draft.watchUrl === undefined}>保存监控</button>{settings.watchUrl && <button type="button" className="text-button destructive" disabled={save.isPending} onClick={() => save.mutate({ watchUrl: "" })}>恢复全部来源</button>}</div>
       </form>
     </SettingsGroup>
-    <SettingsGroup title="AI 评分" hint="填一个 OpenRouter Key 即可自动评分与分类。不配置也能正常浏览优惠。">
+    <SettingsGroup title="AI 评分" icon="sparkles" hint="配置 OpenRouter Key 后，自动为优惠评分与分类。">
       {keyInput("openrouterKey", settings.openrouter, "OpenRouter Key")}
       <div className="setting-row"><span>连接验证</span><button className="text-button" disabled={test.isPending || (!settings.openrouter.set && !settings.decision.set)} onClick={() => test.mutate("ai")}>{test.isPending && test.variables === "ai" ? "验证中…" : "测试 AI"}</button></div>
     </SettingsGroup>
-    <SettingsGroup title="通知" hint="仅推送符合规则的新优惠，同一条不会重复发送。静默时段使用北京时间。">
+    <SettingsGroup title="通知" icon="bell" hint="只推送符合规则的新优惠，每条发送一次。静默时段使用北京时间。">
       {settings.pushProvider === "pushdeer" ? <div className="setting-row"><span>自建 PushDeer<small>连接由服务器管理</small></span><span className="badge">已启用</span></div> : keyInput("xizhiKey", settings.xizhi, "息知 Key")}
       <form className="setting-row" onSubmit={e => { e.preventDefault(); save.mutate({ quietHours: draft.quietHours ?? settings.quietHours }); }}><label htmlFor="quietHours">夜间静默</label><div className="setting-control"><select id="quietHours" value={draft.quietHours ?? settings.quietHours} onChange={e => edit("quietHours", e.target.value)}><option value="23-8">23:00 – 08:00</option><option value="22-8">22:00 – 08:00</option><option value="off">不静默</option>{!["23-8", "22-8", "off"].includes(settings.quietHours) && <option value={settings.quietHours}>{settings.quietHours}</option>}</select><button className="text-button" disabled={save.isPending || draft.quietHours === undefined}>保存</button></div></form>
       <div className="setting-row"><span>通知验证</span><button className="text-button" disabled={test.isPending || settings.pushProvider === "none"} onClick={() => test.mutate("push")}>{test.isPending && test.variables === "push" ? "发送中…" : "发送测试通知"}</button></div>
     </SettingsGroup>
-    <details className="advanced"><summary>更多设置</summary>
+    <details className="advanced"><summary><span><Icon name="settings" size={18}/>更多设置</span><Icon name="down" size={16}/></summary>
       <SettingsGroup title="抓取辅助" hint="仅在 LINUX DO 或 X 来源被限流时填写 Jina Key。">{keyInput("jinaKey", settings.jina, "Jina Key")}</SettingsGroup>
-      <SettingsGroup title="推送来源">{dashboard?.stats.sources.map(s => <label className="setting-row" key={s.key}><span>{s.name}</span><input className="switch" type="checkbox" checked={s.push} disabled={source.isPending} onChange={e => source.mutate({ key: s.key, enabled: e.target.checked })}/></label>)}</SettingsGroup>
+      <SettingsGroup title="推送来源">{dashboard?.stats.sources.map(s => <label className="setting-row" key={s.key}><span>{s.name}</span><input className="switch" type="checkbox" role="switch" checked={s.push} disabled={source.isPending} onChange={e => source.mutate({ key: s.key, enabled: e.target.checked })}/></label>)}</SettingsGroup>
       <SettingsGroup title="X 账号" hint="每行一个 用户名:备注；清空并保存可恢复默认账号。"><form className="setting-stack" onSubmit={e => { e.preventDefault(); save.mutate({ xAccounts: draft.xAccounts ?? settings.xAccounts }); }}><label htmlFor="xAccounts">监听名单</label><textarea id="xAccounts" rows={5} maxLength={2000} value={draft.xAccounts ?? settings.xAccounts} onChange={e => edit("xAccounts", e.target.value)}/><button className="text-button" disabled={save.isPending || draft.xAccounts === undefined}>保存账号</button></form></SettingsGroup>
       <SettingsGroup title="自定义 AI 接口" hint="使用兼容的决策接口时再填写。留空保存可恢复默认。">
         {keyInput("decisionKey", settings.decision, "接口 Key")}
@@ -106,18 +138,101 @@ function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice
   </div>;
 }
 
-function DealCard({ deal, onToggle, pending, watch }: { deal: Deal; onToggle: (deal: Deal, field: "favorite" | "claimed") => void; pending: boolean; watch?: Dashboard["stats"] }) {
+const categoryStyles: Record<string, { tone: string; icon: keyof typeof icons }> = {
+  "免费白嫖": { tone: "green", icon: "gift" },
+  "限免": { tone: "green", icon: "gift" },
+  "游戏": { tone: "violet", icon: "game" },
+  "AI 相关": { tone: "violet", icon: "sparkles" },
+  "VPS/云服务": { tone: "blue", icon: "cloud" },
+  "会员订阅": { tone: "amber", icon: "star" },
+  "低价优惠": { tone: "amber", icon: "tag" },
+};
+
+type DealControls = { deal: Deal; onToggle: (deal: Deal, field: "favorite" | "claimed") => void; pending: boolean };
+
+function DealActions({ deal, onToggle, pending }: DealControls) {
+  return <div className="deal-actions">
+    <button className={`icon-button favorite${deal.favorite ? " selected" : ""}`}
+      aria-label={`${deal.favorite ? "取消收藏" : "收藏"}：${deal.title}`}
+      aria-pressed={deal.favorite} disabled={pending} onClick={() => onToggle(deal, "favorite")}><Icon name="star"/></button>
+    <button className="text-button claimed-button" aria-pressed={deal.claimed} disabled={pending}
+      onClick={() => onToggle(deal, "claimed")}><Icon name="check" size={15}/> {deal.claimed ? "已领取" : "标记已领"}</button>
+  </div>;
+}
+
+function DealCard({ deal, onToggle, pending }: DealControls) {
   const expired = deal.expiresAt !== null && deal.expiresAt <= Date.now();
   const points = deal.aiScore === null ? null : Math.min(100, Math.max(0, Math.round(deal.aiScore * 200)));
+  const categoryStyle = categoryStyles[deal.category];
   return <article className={`deal-card${deal.claimed ? " is-claimed" : ""}`}>
-    <div className="card-top"><span className="category-label">{deal.category}</span><button className={`icon-button favorite${deal.favorite ? " selected" : ""}`} aria-label={`${deal.favorite ? "取消收藏" : "收藏"}：${deal.title}`} aria-pressed={deal.favorite} disabled={pending} onClick={() => onToggle(deal, "favorite")}><Icon name="star"/></button></div>
-    <h2><a href={deal.link} target="_blank" rel="noreferrer">{deal.title}</a></h2>
-    {deal.summary && <p className="deal-summary">{deal.summary}</p>}
-    <div className="deal-meta"><span>{deal.source}</span><span aria-hidden="true">·</span><time dateTime={deal.publishedAt ? new Date(deal.publishedAt).toISOString() : undefined}>{timeLabel(deal.publishedAt)}</time></div>
-    {watch ? <WatchDetails stats={watch}/> : <div className="deal-flags">{points !== null && <span className={`badge${points >= 60 ? " good" : ""}`}>AI {points}</span>}{deal.expiresAt !== null && <span className={`expiry${expired ? " destructive" : ""}`}>{expired ? "已过期" : `${new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" }).format(deal.expiresAt)} 到期`}</span>}</div>}
-    <footer className="card-actions"><button className="text-button claimed-button" aria-pressed={deal.claimed} disabled={pending} onClick={() => onToggle(deal, "claimed")}>{deal.claimed && <Icon name="check" size={16}/>} {deal.claimed ? "已领取" : "标记已领"}</button><a className="deal-link" href={deal.link} target="_blank" rel="noreferrer">{watch ? "查看原帖" : "查看优惠"}<Icon name="arrow" size={16}/></a></footer>
+    <span className="symbol-tile" data-tone={categoryStyle?.tone}><Icon name={categoryStyle?.icon ?? "tag"} size={22}/></span>
+    <div className="deal-copy">
+      <h2><a href={deal.link} target="_blank" rel="noreferrer"><span>{deal.title}</span><Icon name="arrow" size={14}/></a></h2>
+      <div className="deal-meta">
+        <span>{deal.source}</span><span aria-hidden="true">·</span>
+        <time dateTime={deal.publishedAt ? new Date(deal.publishedAt).toISOString() : undefined}>{timeLabel(deal.publishedAt)}</time>
+      </div>
+      {deal.summary && <p className="deal-summary">{deal.summary}</p>}
+      <div className="deal-flags">
+        <span className="badge">{deal.category}</span>
+        {points !== null && <span className={`badge${points >= 60 ? " good" : ""}`}>AI {points}</span>}
+        {deal.expiresAt !== null && <span className={`expiry${expired ? " destructive" : ""}`}>{expired ? "已过期" : `${new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" }).format(deal.expiresAt)} 到期`}</span>}
+      </div>
+    </div>
+    <DealActions deal={deal} onToggle={onToggle} pending={pending}/>
   </article>;
 }
+
+function WatchedTopic({ stats, deal, onToggle, pending }: Omit<DealControls, "deal"> & { stats: Dashboard["stats"]; deal?: Deal }) {
+  const checked = stats.watchCheckedAt;
+  const failed = stats.errors.length > 0;
+  return <section className="watched-topic surface" aria-labelledby="watched-topic-heading">
+    <div className="radar-display" aria-hidden="true">
+      <div className="radar-rings"><span/><span/><span/><span/><i/></div>
+    </div>
+    <div className="watched-topic-copy">
+      <div className="watch-status">
+        <span className={`status-dot${failed ? " failed" : checked ? " healthy" : ""}`}/>
+        {failed ? "检查失败" : checked ? "监控中" : "等待首次检查"}
+      </div>
+      <h2 id="watched-topic-heading">{deal?.title ?? "监控目标"}</h2>
+      {deal?.summary && <p className="deal-summary">{deal.summary}</p>}
+      <div className="watch-target-actions">
+        <a className="original-link" href={stats.watchUrl} target="_blank" rel="noreferrer">
+          查看原帖 <Icon name="arrow" size={15}/>
+        </a>
+        {deal && <DealActions deal={deal} onToggle={onToggle} pending={pending}/>}
+      </div>
+    </div>
+  </section>;
+}
+
+function SourceHealth({ stats }: { stats: Dashboard["stats"] }) {
+  return <details className="source-health surface" open>
+    <summary>
+      <span className="source-heading"><span className="symbol-tile"><Icon name="signal" size={19}/></span>来源状态</span>
+      <Icon name="down" size={16}/>
+    </summary>
+    <p className="source-overview"><span className={`status-dot${stats.errors.length ? " failed" : stats.okSources ? " healthy" : ""}`}/>{stats.okSources} / {stats.totalSources} 个来源正常</p>
+    <ul>{stats.sources.map(source => {
+      const error = stats.errors.find(item => item.source === source.name);
+      const logo = sourceLogos[source.key];
+      return <li key={source.key}>
+        <span className="source-name">
+          {logo ? <img className="source-logo" src={logo} alt="" width={24} height={24}/> : <span className="source-logo"><Icon name="tag" size={14}/></span>}
+          {source.name}
+        </span>
+        <span className="source-count">{source.ok ? `${source.count} 条` : error ? "失败" : "等待"}</span>
+        {error && <p className="source-error">{error.error}</p>}
+      </li>;
+    })}</ul>
+  </details>;
+}
+
+const sourceLogos: Record<string, string> = {
+  appinn: appinnLogo, ghxi: ghxiLogo, iplaysoft: iplaysoftLogo,
+  linuxdo: linuxdoLogo, nodeseek: nodeseekLogo, v2ex: v2exLogo,
+};
 
 export function App() {
   const qc = useQueryClient();
@@ -125,10 +240,11 @@ export function App() {
   const [search, setSearch] = useState("");
   const [source, setSource] = useState("");
   const [category, setCategory] = useState("");
-  const [sort, setSort] = useState("latest");
+  const [sort, setSort] = useState<"latest" | "value">("latest");
   const [notice, setNotice] = useState<Notice | null>(null);
   const autoRefreshed = useRef<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const dashboard = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => api.getDashboard({}),
@@ -183,42 +299,119 @@ export function App() {
     ).sort((a, b) => sort === "value" ? (b.aiScore ?? -1) - (a.aiScore ?? -1) || (b.publishedAt ?? 0) - (a.publishedAt ?? 0) : (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
   }, [data, page, search, source, category, sort]);
   const navigate = (next: typeof page) => { setPage(next); setSearch(""); setSource(""); setCategory(""); window.scrollTo({ top: 0 }); requestAnimationFrame(() => heading.current?.focus({ preventScroll: true })); };
-  const reset = () => { setSearch(""); setSource(""); setCategory(""); setSort("latest"); };
+  const reset = () => {
+    searchInput.current?.focus({ preventScroll: true });
+    setSearch("");
+    setSource("");
+    setCategory("");
+    setSort("latest");
+  };
+  const pageTitle = page === "settings" ? "设置" : watch ? "帖子监控" : page === "favorites" ? "我的收藏" : "最新优惠";
+  const refreshLabel = watch
+    ? refresh.isPending ? "正在检查…" : "检查修改"
+    : refresh.isPending ? "正在更新…" : "更新优惠";
+  const filterActive = Boolean(search || source || category || sort !== "latest");
+  const lastUpdate = watch ? watch.watchCheckedAt : data?.stats.lastRunAt;
+  const favoriteCount = data?.deals.filter(deal => deal.favorite).length ?? 0;
+
   return <div className="app">
     <a className="skip-link" href="#main">跳到内容</a>
-    <header className="app-header"><div className="header-inner"><a className="brand" href="./" onClick={e => { e.preventDefault(); navigate("feed"); }}><span className="brand-icon"><Icon name="radar" size={24}/></span><span>Deal Radar</span></a><div className="header-actions"><button className={`icon-button${page === "settings" ? " active" : ""}`} aria-label="设置" aria-pressed={page === "settings"} onClick={() => navigate(page === "settings" ? "feed" : "settings")}><Icon name="settings"/></button><SessionButton/></div></div></header>
-    <main id="main" className="main-content">
-      {page === "settings" ? <><button className="text-button back-button" onClick={() => navigate("feed")}><Icon name="back" size={18}/>返回优惠</button><div className="page-heading"><h1 ref={heading} tabIndex={-1}>设置</h1><p>按需开启，让优惠主动找到你。</p></div><SettingsPage dashboard={data} onNotice={setNotice}/></> : <>
-        <div className="page-heading feed-heading"><div>
-          {!watch && <span className="eyebrow">每天，发现一点好东西</span>}
-          <h1 ref={heading} tabIndex={-1}>{watch ? "帖子监控" : page === "favorites" ? "我的收藏" : "值得一看的优惠"}</h1>
-          {!watch && <p>{page === "favorites" ? "留住感兴趣的，下次接着看。" : "散落各处的好价，在这里一起看。"}</p>}
-        </div><button className="primary-button" onClick={() => refresh.mutate()} disabled={refresh.isPending || dashboard.isPending}><span className={refresh.isPending ? "spinning" : ""}><Icon name="refresh" size={18}/></span>{watch ? refresh.isPending ? "正在检查…" : "检查修改" : refresh.isPending ? "正在更新…" : "更新优惠"}</button></div>
-        <div className="collection-bar">
-          <nav className="segmented" aria-label="内容视图">
-            <button aria-pressed={page === "feed"} onClick={() => navigate("feed")}>{data?.stats.watchUrl ? "监控" : "最新优惠"}</button>
-            <button aria-pressed={page === "favorites"} onClick={() => navigate("favorites")}>我的收藏<span className="count">{data?.deals.filter(d => d.favorite).length ?? 0}</span></button>
-          </nav>
-          <span className="last-updated">{watch
-            ? watch.watchCheckedAt && `检查于 ${timeLabel(watch.watchCheckedAt)}`
-            : refresh.isPending ? "正在采集与评分，请稍候" : data?.stats.lastRunAt ? `更新于 ${timeLabel(data.stats.lastRunAt)}` : "首次更新需要一点时间"}</span>
+    <header className="sidebar">
+      <a className="brand" href="./" onClick={event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate("feed");
+      }}>
+        <span className="brand-icon"><Icon name="radar" size={22}/></span>
+        <span>Deal Radar</span>
+      </a>
+      <nav className="app-navigation" aria-label="主导航">
+        <button aria-current={page === "feed" ? "page" : undefined} onClick={() => navigate("feed")}>
+          <Icon name={data?.stats.watchUrl ? "radar" : "tag"}/><span>{data?.stats.watchUrl ? "帖子监控" : "最新优惠"}</span>
+        </button>
+        <button aria-current={page === "favorites" ? "page" : undefined} onClick={() => navigate("favorites")}>
+          <Icon name="star"/><span>我的收藏</span>
+          {favoriteCount > 0 && <span className="navigation-count" aria-hidden="true">{favoriteCount}</span>}
+        </button>
+        <button aria-current={page === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
+          <Icon name="settings"/><span>设置</span>
+        </button>
+      </nav>
+      <div className="session-control"><SessionButton/></div>
+    </header>
+
+    <main id="main" className="main-content" tabIndex={-1}>
+      <header className="page-heading">
+        <div>
+          <h1 ref={heading} tabIndex={-1}>{pageTitle}</h1>
+          {page !== "settings" && lastUpdate != null && <p className="last-updated">
+            <Icon name="clock" size={15}/>
+            {watch ? "上次检查" : "上次更新"} {timeLabel(lastUpdate)}
+          </p>}
         </div>
-        {watch ? <div className="watch-content" aria-busy={refresh.isPending}>
-          {watchedDeal ? <DealCard deal={watchedDeal} pending={toggle.isPending} onToggle={onToggle} watch={watch}/> :
-            <article className="watch-placeholder">
-              <h2><a className="text-button" href={watch.watchUrl} target="_blank" rel="noreferrer">查看监控原帖<Icon name="arrow" size={16}/></a></h2>
-              <WatchDetails stats={watch}/>
-            </article>}
-        </div> : <>
-        <div className="filter-bar"><label className="search-field"><Icon name="search" size={18}/><input type="search" aria-label="搜索优惠" placeholder="搜索感兴趣的优惠" value={search} onChange={e => setSearch(e.target.value)}/></label><div className="filter-selects"><label><span className="sr-only">来源</span><select value={source} onChange={e => setSource(e.target.value)}><option value="">全部来源</option>{data?.stats.sources.map(s => <option key={s.key} value={s.name}>{s.name}</option>)}</select></label><label><span className="sr-only">类别</span><select value={category} onChange={e => setCategory(e.target.value)}><option value="">全部类别</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label><label><span className="sr-only">排序</span><select value={sort} onChange={e => setSort(e.target.value)}><option value="latest">最新发布</option><option value="value">AI 价值优先</option></select></label></div></div>
-        <div className="results-heading"><span aria-live="polite">{visible.length} 条优惠</span>{(search || source || category || sort !== "latest") && <button className="text-button" onClick={reset}>重置筛选</button>}</div>
-        {dashboard.isError && <div className="inline-error" role="alert">加载失败，请检查连接。<button className="text-button" onClick={() => dashboard.refetch()}>重试</button></div>}
-        {dashboard.isPending ? <div className="deal-grid" role="status" aria-label="正在加载优惠">{Array.from({ length: 6 }, (_, i) => <div className="skeleton" key={i}><span/><span/><span/></div>)}</div> : visible.length ? <div className="deal-grid" aria-busy={refresh.isPending}>{visible.map(d => <DealCard key={d.id} deal={d} pending={toggle.isPending} onToggle={onToggle}/>)}</div> : !dashboard.isError && <div className="empty-state"><Icon name={page === "favorites" ? "star" : "search"} size={36}/><h2>{page === "favorites" && !search && !source && !category ? "收藏第一条优惠" : refresh.isPending ? "正在寻找好优惠" : "暂时没有匹配的优惠"}</h2><p>{page === "favorites" ? "点击优惠右上角的星标，就能在这里找到它。" : "可以调整筛选条件，或稍后更新看看。"}</p>{(search || source || category) && <button className="text-button" onClick={reset}>清除筛选</button>}</div>}
-        {data && <details className="source-health"><summary>来源状态 · {data.stats.okSources}/{data.stats.totalSources} 可用</summary><ul>{data.stats.sources.map(s => <li key={s.key}><span>{s.name}</span><span className={s.ok ? "" : "destructive"}>{s.ok ? `${s.count} 条` : data.stats.errors.find(e => e.source === s.name)?.error ?? "等待采集"}</span></li>)}</ul></details>}
-        </>}
-      </>}
-      <footer className="app-footer"><span>Deal Radar</span><span>好优惠，少一点打扰。</span></footer>
+        {page !== "settings" && <button className="primary-button" onClick={() => refresh.mutate()}
+          disabled={refresh.isPending || dashboard.isPending}>
+          <span className={refresh.isPending ? "spinning" : ""}><Icon name="refresh" size={18}/></span>
+          {refreshLabel}
+        </button>}
+      </header>
+
+      {page === "settings" ? <SettingsPage dashboard={data} onNotice={setNotice}/> : watch ?
+        <div className="watch-content" aria-busy={refresh.isPending}>
+          <WatchedTopic stats={watch} deal={watchedDeal} pending={toggle.isPending} onToggle={onToggle}/>
+          <WatchDetails stats={watch}/>
+        </div> : <div className={`feed-layout${data && page === "feed" ? " with-sources" : ""}`}>
+          <section className="feed-content" aria-label={pageTitle}>
+            <div className="filter-bar">
+              <div className="search-field">
+                <Icon name="search" size={18}/>
+                <input ref={searchInput} type="search" aria-label="搜索优惠" placeholder="搜索标题、摘要或来源" value={search} onChange={event => setSearch(event.target.value)}/>
+                {search && <button className="icon-button" aria-label="清空搜索" type="button" onClick={() => { searchInput.current?.focus(); setSearch(""); }}><Icon name="close" size={16}/></button>}
+              </div>
+              <div className="filter-selects">
+                <label><span className="sr-only">来源</span><select value={source} onChange={event => setSource(event.target.value)}>
+                  <option value="">全部来源</option>
+                  {data?.stats.sources.map(item => <option key={item.key} value={item.name}>{item.name}</option>)}
+                </select><Icon name="chevrons" size={15}/></label>
+                <label><span className="sr-only">类别</span><select value={category} onChange={event => setCategory(event.target.value)}>
+                  <option value="">全部类别</option>
+                  {categories.map(item => <option key={item}>{item}</option>)}
+                </select><Icon name="chevrons" size={15}/></label>
+              </div>
+            </div>
+            <div className="results-heading">
+              <div className="results-count">
+                <span aria-live="polite">{dashboard.isPending ? "正在加载" : `${visible.length} 条优惠`}</span>
+                {filterActive && <button className="text-button" onClick={reset}>重置筛选</button>}
+              </div>
+              <fieldset className="sort-control">
+                <legend className="sr-only">排序</legend>
+                <div className="segments">
+                  <label><input className="sr-only" type="radio" name="deal-sort" checked={sort === "latest"} onChange={() => setSort("latest")}/><span>最新发布</span></label>
+                  <label><input className="sr-only" type="radio" name="deal-sort" checked={sort === "value"} onChange={() => setSort("value")}/><span>AI 价值优先</span></label>
+                </div>
+              </fieldset>
+            </div>
+            {dashboard.isError && <div className="inline-error" role="alert">
+              加载失败，请检查连接。<button className="text-button" onClick={() => dashboard.refetch()}>重试</button>
+            </div>}
+            {dashboard.isPending ? <div className="deal-list surface" aria-hidden="true">
+              {Array.from({ length: 4 }, (_, index) => <div className="skeleton" key={index}><span/><span/></div>)}
+            </div> : visible.length > 0 ? <div className="deal-list surface" aria-busy={refresh.isPending}>
+              {visible.map(deal => <DealCard key={deal.id} deal={deal} pending={toggle.isPending} onToggle={onToggle}/>)}
+            </div> : !dashboard.isError && <div className="empty-state surface">
+              <span className="symbol-tile"><Icon name={page === "favorites" && !filterActive ? "star" : "search"} size={24}/></span>
+              <h2>{page === "favorites" && !filterActive ? "还没有收藏" : refresh.isPending ? "正在更新优惠" : filterActive ? "没有符合条件的优惠" : "暂无优惠"}</h2>
+              {page === "favorites" && !filterActive && <p>点按优惠旁的星标即可收藏。</p>}
+            </div>}
+          </section>
+          {data && page === "feed" && <aside aria-label="采集状态"><SourceHealth stats={data.stats}/></aside>}
+        </div>}
     </main>
-    {notice && <div className={`notice${notice.ok ? "" : " error"}`} role={notice.ok ? "status" : "alert"}><span>{notice.text}</span><button aria-label="关闭提示" onClick={() => setNotice(null)}>×</button></div>}
+
+    {notice && <div className={`notice${notice.ok ? "" : " error"}`} role={notice.ok ? "status" : "alert"}>
+      {notice.ok && <Icon name="check" size={18}/>}
+      <span>{notice.text}</span><button className="icon-button" aria-label="关闭提示" onClick={() => setNotice(null)}><Icon name="close" size={18}/></button>
+    </div>}
   </div>;
 }

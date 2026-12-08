@@ -94,7 +94,7 @@ try:
         page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)")
         page.screenshot(path=str(artifacts/"settings-mobile.png"),full_page=True)
         page.emulate_media(color_scheme="dark",reduced_motion="reduce")
-        page.get_by_role("button",name="返回优惠",exact=True).click()
+        page.get_by_role("button",name="最新优惠",exact=True).click()
         page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)")
         page.screenshot(path=str(artifacts/"dark-mobile.png"),full_page=True)
         assert not errors,errors
