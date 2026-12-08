@@ -19,7 +19,7 @@
 
 **新增数据源**：请附上 RSS / 接口地址，并说明该来源是否允许抓取。
 
-> ⚠️ 请勿在 Issue、日志或截图中贴出你的 `XIZHI_KEY`、`OPENROUTER_API_KEY` 等密钥。
+> 请勿在 Issue、日志或截图中公开飞书 Webhook 地址、签名密钥、Bark 推送地址或 AI 密钥。
 
 ## 提交 Pull Request
 

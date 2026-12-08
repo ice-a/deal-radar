@@ -13,7 +13,9 @@ type Dashboard = ApiResponse<typeof api, "getDashboard">;
 type Deal = Dashboard["deals"][number];
 type Settings = ApiResponse<typeof api, "getSettings">;
 type Notice = { ok: boolean; text: string };
-type KeyField = "openrouterKey" | "xizhiKey" | "jinaKey" | "decisionKey";
+type KeyField = "openrouterKey" | "jinaKey" | "decisionKey";
+type PushChannel = Settings["pushTargets"][number]["channel"];
+const pushChannelLabels = { feishu: "飞书机器人", bark: "Bark" } satisfies Record<PushChannel, string>;
 const NON_DEALS = new Set(["交易/求购", "讨论/资讯"]);
 
 const icons = {
@@ -76,6 +78,73 @@ function SettingsGroup({ title, hint, icon, children }: { title: string; hint?: 
   </section>;
 }
 
+function PushTargets({ targets, onNotice }: { targets: Settings["pushTargets"]; onNotice: (v: Notice) => void }) {
+  const qc = useQueryClient();
+  const [channel, setChannel] = useState<PushChannel>("feishu");
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [secret, setSecret] = useState("");
+  const change = useMutation({
+    mutationFn: (args: { action: "test" | "remove"; id: number } | { action: "add"; channel: PushChannel; name: string; address: string; secret?: string }) => {
+      if (args.action === "add") return api.addPushTarget({ channel: args.channel, name: args.name, address: args.address, secret: args.secret });
+      return args.action === "test" ? api.sendTestPush({ id: args.id }) : api.removePushTarget({ id: args.id });
+    },
+    async onSuccess(result, args) {
+      if (result.ok && args.action === "add") {
+        setName("");
+        setAddress("");
+        setSecret("");
+      }
+      if (result.ok && args.action !== "test") await qc.invalidateQueries({ queryKey: ["settings"] });
+      onNotice({ ok: result.ok, text: result.message });
+    },
+    onError: (e: Error) => onNotice({ ok: false, text: e.message }),
+  });
+  return <>
+    {targets.map(target => <div className="setting-row target-row" key={target.id}>
+      <span>{target.name}<small>{pushChannelLabels[target.channel]}</small></span>
+      <div className="setting-control">
+        <button type="button" className="text-button" disabled={change.isPending}
+          aria-label={`发送测试通知：${target.name}`}
+          onClick={() => change.mutate({ action: "test", id: target.id })}>
+          {change.isPending && change.variables?.action === "test" && change.variables.id === target.id ? "发送中…" : "发送测试通知"}
+        </button>
+        <button type="button" className="text-button destructive" disabled={change.isPending}
+          aria-label={`移除接收端：${target.name}`}
+          onClick={() => change.mutate({ action: "remove", id: target.id })}>移除</button>
+      </div>
+    </div>)}
+    <form className="setting-stack" onSubmit={e => {
+      e.preventDefault();
+      change.mutate({ action: "add", channel, name, address, secret: channel === "feishu" ? secret : undefined });
+    }}>
+      <label htmlFor="pushChannel">推送渠道</label>
+      <select id="pushChannel" value={channel} disabled={change.isPending} onChange={e => {
+        setChannel(e.target.value === "bark" ? "bark" : "feishu");
+        setAddress("");
+        setSecret("");
+      }}>
+        <option value="feishu">飞书机器人</option>
+        <option value="bark">Bark</option>
+      </select>
+      <label htmlFor="pushName">接收端名称</label>
+      <input id="pushName" value={name} maxLength={60} disabled={change.isPending}
+        placeholder={channel === "feishu" ? "例如：优惠群" : "例如：我的 iPhone"}
+        onChange={e => setName(e.target.value)} required/>
+      <label htmlFor="pushAddress">{channel === "feishu" ? "飞书 Webhook 地址" : "Bark 推送地址"}</label>
+      <input id="pushAddress" type="password" autoComplete="new-password" value={address} maxLength={500}
+        disabled={change.isPending} placeholder={channel === "feishu" ? "粘贴机器人 Webhook" : "https://api.day.app/设备密钥"}
+        onChange={e => setAddress(e.target.value)} required/>
+      {channel === "feishu" && <>
+        <label htmlFor="pushSecret">签名密钥（可选）</label>
+        <input id="pushSecret" type="password" autoComplete="new-password" value={secret} maxLength={300}
+          disabled={change.isPending} onChange={e => setSecret(e.target.value)}/>
+      </>}
+      <button className="text-button" disabled={change.isPending || !name.trim() || !address.trim()}>添加接收端</button>
+    </form>
+  </>;
+}
+
 function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice: (v: Notice) => void }) {
   const qc = useQueryClient();
   const query = useQuery({ queryKey: ["settings"], queryFn: () => api.getSettings({}) });
@@ -92,7 +161,7 @@ function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice
     onError: (e: Error) => onNotice({ ok: false, text: e.message }),
   });
   const test = useMutation({
-    mutationFn: (kind: "ai" | "push") => kind === "ai" ? api.testAi({}) : api.sendTestPush({}),
+    mutationFn: () => api.testAi({}),
     onSuccess: onNoticeResult, onError: (e: Error) => onNotice({ ok: false, text: e.message }),
   });
   function onNoticeResult(v: { ok: boolean; message: string }) { onNotice({ ok: v.ok, text: v.message }); }
@@ -119,12 +188,11 @@ function SettingsPage({ dashboard, onNotice }: { dashboard?: Dashboard; onNotice
     </SettingsGroup>
     <SettingsGroup title="AI 评分" icon="sparkles" hint="配置 OpenRouter Key 后，自动为优惠评分与分类。">
       {keyInput("openrouterKey", settings.openrouter, "OpenRouter Key")}
-      <div className="setting-row"><span>连接验证</span><button className="text-button" disabled={test.isPending || (!settings.openrouter.set && !settings.decision.set)} onClick={() => test.mutate("ai")}>{test.isPending && test.variables === "ai" ? "验证中…" : "测试 AI"}</button></div>
+      <div className="setting-row"><span>连接验证</span><button className="text-button" disabled={test.isPending || (!settings.openrouter.set && !settings.decision.set)} onClick={() => test.mutate()}>{test.isPending ? "验证中…" : "测试 AI"}</button></div>
     </SettingsGroup>
-    <SettingsGroup title="通知" icon="bell" hint="只推送符合规则的新优惠，每条发送一次。静默时段使用北京时间。">
-      {settings.pushProvider === "pushdeer" ? <div className="setting-row"><span>自建 PushDeer<small>连接由服务器管理</small></span><span className="badge">已启用</span></div> : keyInput("xizhiKey", settings.xizhi, "息知 Key")}
+    <SettingsGroup title="通知" icon="bell" hint="符合规则的新优惠会发给所有接收端。静默时段使用北京时间。">
+      <PushTargets targets={settings.pushTargets} onNotice={onNotice}/>
       <form className="setting-row" onSubmit={e => { e.preventDefault(); save.mutate({ quietHours: draft.quietHours ?? settings.quietHours }); }}><label htmlFor="quietHours">夜间静默</label><div className="setting-control"><select id="quietHours" value={draft.quietHours ?? settings.quietHours} onChange={e => edit("quietHours", e.target.value)}><option value="23-8">23:00 – 08:00</option><option value="22-8">22:00 – 08:00</option><option value="off">不静默</option>{!["23-8", "22-8", "off"].includes(settings.quietHours) && <option value={settings.quietHours}>{settings.quietHours}</option>}</select><button className="text-button" disabled={save.isPending || draft.quietHours === undefined}>保存</button></div></form>
-      <div className="setting-row"><span>通知验证</span><button className="text-button" disabled={test.isPending || settings.pushProvider === "none"} onClick={() => test.mutate("push")}>{test.isPending && test.variables === "push" ? "发送中…" : "发送测试通知"}</button></div>
     </SettingsGroup>
     <details className="advanced"><summary><span><Icon name="settings" size={18}/>更多设置</span><Icon name="down" size={16}/></summary>
       <SettingsGroup title="抓取辅助" hint="仅在 LINUX DO 或 X 来源被限流时填写 Jina Key。">{keyInput("jinaKey", settings.jina, "Jina Key")}</SettingsGroup>

@@ -2,9 +2,10 @@
 // - deals：抓到的优惠条目，按原文链接唯一；claimed/favorite 是用户状态，刷新不覆盖。
 // - source_status：每个来源最近一轮的抓取结果（成功/条数/错误原因）。
 // - fetch_runs：每一轮抓取的记录，驱动「本轮新增」与统计行。
-// - app_settings：服务端设置（键值），存放息知推送 Key、OpenRouter Key 与最近推送结果；只在服务端读写，永不下发前端。
+// - app_settings：服务端键值设置，存放 AI 等服务的密钥和通知偏好。
 
-import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { pushChannels } from "./notifications";
 
 export const deals = sqliteTable("deals", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -27,7 +28,7 @@ export const deals = sqliteTable("deals", {
   aiScoredAt: integer("ai_scored_at"),
   // AI 分类（choice 题型）；null = 未分类，展示时退回规则分类 category
   aiCategory: text("ai_category"),
-  // 成功推送到微信的时间；null = 还没推过（推送失败/静默时段会留到下一轮补推）
+  // 旧版本的投递时间，保留用于避免升级后重复发送。
   pushedAt: integer("pushed_at"),
 });
 
@@ -64,3 +65,19 @@ export const appSettings = sqliteTable("app_settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+export const pushTargets = sqliteTable("push_targets", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  channel: text("channel", { enum: pushChannels }).notNull(),
+  name: text("name").notNull(),
+  address: text("address").notNull(),
+  secret: text("secret").notNull().default(""),
+}, (table) => [uniqueIndex("push_targets_channel_address").on(table.channel, table.address)]);
+
+export const pushDeliveries = sqliteTable("push_deliveries", {
+  targetId: integer("target_id").notNull().references(() => pushTargets.id, { onDelete: "cascade" }),
+  dealId: integer("deal_id").notNull().references(() => deals.id, { onDelete: "cascade" }),
+}, (table) => [
+  primaryKey({ columns: [table.targetId, table.dealId] }),
+  index("push_deliveries_deal_id").on(table.dealId),
+]);

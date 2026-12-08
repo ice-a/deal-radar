@@ -13,7 +13,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 now = int(time.time() * 1000)
 status = {"set": False, "tail": "", "fromEnv": False}
-settings = {"pushProvider": "none", **{key: copy.copy(status) for key in ["openrouter", "xizhi", "jina", "decision", "pushdeer"]}, "quietHours": "23-8", "decisionEndpoint": "https://openrouter.ai/api/alpha/decisions", "decisionModel": "default", "xAccounts": "example:Example", "xAccountsFromEnv": False}
+settings = {"pushTargets": [], **{key: copy.copy(status) for key in ["openrouter", "jina", "decision"]}, "quietHours": "23-8", "decisionEndpoint": "https://openrouter.ai/api/alpha/decisions", "decisionModel": "default", "xAccounts": "example:Example", "xAccountsFromEnv": False}
 titles = ["限时免费：一款让工作更轻松的效率工具", "Steam 游戏本体限时免费入库", "AI 开发者工具，现在开放免费额度", "云服务器年付优惠，适合个人项目", "会员订阅首月体验活动", "讨论：大家最近在用什么软件？"]
 categories = ["限免", "游戏", "AI 相关", "VPS/云服务", "会员订阅", "讨论/资讯"]
 deals = [dict(id=i+1, title=title, summary="精选社区的新优惠，查看原文了解活动规则与领取方式。数量与活动时间以原站说明为准。", source="NodeSeek" if i%2 else "小众软件", category=categories[i], categoryByAi=False, link="https://example.com/deal", publishedAt=now-i*3600000, expiresAt=now+86400000 if i%2 else None, isNew=True, claimed=False, favorite=i==0, aiScore=.42-i*.05, aiConfidence=.9) for i,title in enumerate(titles)]
@@ -36,6 +36,15 @@ class Handler(SimpleHTTPRequestHandler):
         action,args=req["action"],req["args"]
         if action in ["getDashboard", "refreshDeals"]: return self.reply(dashboard)
         if action == "getSettings": return self.reply(settings)
+        if action == "addPushTarget":
+            settings["pushTargets"].append(dict(id=len(settings["pushTargets"])+1, channel=args["channel"], name=args["name"]))
+            return self.reply({"ok": True, "message": "已添加接收端"})
+        if action == "sendTestPush":
+            assert args["id"] == 2
+            return self.reply({"ok": True, "message": "Bark 已接受推送"})
+        if action == "removePushTarget":
+            settings["pushTargets"][:] = [target for target in settings["pushTargets"] if target["id"] != args["id"]]
+            return self.reply({"ok": True, "message": "已移除接收端"})
         if action == "setDealState":
             next(d for d in deals if d["id"]==args["id"])[args["field"]]=args["value"]
             return self.reply({"ok": True})
@@ -86,6 +95,18 @@ try:
         page.get_by_label("OpenRouter Key").fill("sk-or-browser-test-secret")
         page.locator("form").filter(has=page.get_by_label("OpenRouter Key")).get_by_role("button",name="保存",exact=True).click()
         page.get_by_text("已配置 · 末尾 cret",exact=True).wait_for()
+        page.get_by_label("接收端名称").fill("优惠群")
+        page.get_by_label("飞书 Webhook 地址").fill("https://open.feishu.cn/open-apis/bot/v2/hook/test-group")
+        page.get_by_role("button",name="添加接收端").click()
+        page.get_by_role("button",name="发送测试通知：优惠群").wait_for()
+        page.get_by_label("推送渠道").select_option("bark")
+        page.get_by_label("接收端名称").fill("个人手机")
+        page.get_by_label("Bark 推送地址").fill("https://api.day.app/test-device")
+        page.get_by_role("button",name="添加接收端").click()
+        page.get_by_role("button",name="发送测试通知：个人手机").click()
+        page.get_by_text("Bark 已接受推送",exact=True).wait_for()
+        page.get_by_role("button",name="移除接收端：优惠群").click()
+        page.get_by_role("button",name="发送测试通知：优惠群").wait_for(state="detached")
         page.get_by_text("更多设置",exact=True).click()
         for width in [320,375,768,1440]:
             page.set_viewport_size({"width":width,"height":900})
@@ -99,6 +120,6 @@ try:
         page.screenshot(path=str(artifacts/"dark-mobile.png"),full_page=True)
         assert not errors,errors
         browser.close()
-        print(f"PASS: search, reset, favorites, claimed, settings validation/save, 320-1440px overflow, dark/reduced motion; screenshots: {artifacts}")
+        print(f"PASS: search, reset, favorites, claimed, settings, Feishu/Bark recipients, 320-1440px overflow, dark/reduced motion; screenshots: {artifacts}")
 finally:
     server.shutdown()

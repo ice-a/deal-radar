@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 // Legacy environment settings are imported once. Even an explicitly cleared
 // database value wins on later boots, so removing a key in the UI stays removed.
 const LEGACY_SETTINGS = {
-  XIZHI_KEY: "xizhi_key", OPENROUTER_API_KEY: "openrouter_key",
+  OPENROUTER_API_KEY: "openrouter_key",
   OPENROUTER_MODEL: "openrouter_model", JINA_API_KEY: "jina_key",
   DECISION_API_KEY: "decision_key", DECISION_ENDPOINT: "decision_endpoint",
   DECISION_MODEL: "decision_model", PUSH_QUIET_HOURS: "push_quiet_hours",

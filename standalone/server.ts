@@ -19,6 +19,7 @@ const dataDir = process.env.DATA_DIR
 mkdirSync(dataDir, { recursive: true });
 const dbPath = join(dataDir, "deals.sqlite");
 const sqlite = new Database(dbPath, { create: true });
+sqlite.run("PRAGMA foreign_keys = ON");
 sqlite.run("PRAGMA journal_mode = WAL");
 sqlite.run("PRAGMA busy_timeout = 5000");
 sqlite.run("PRAGMA cache_size = -8192"); // 8 MiB page cache for small servers

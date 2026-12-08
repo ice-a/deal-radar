@@ -373,6 +373,8 @@ summary::-webkit-details-marker { display: none; }
 .setting-stack { display: grid; gap: 8px; padding: 14px 16px; }
 .setting-stack > button { justify-self: end; }
 .setting-stack > .setting-control { justify-content: flex-end; }
+.target-row > span { min-width: 0; overflow-wrap: anywhere; }
+.target-row .setting-control { flex-shrink: 0; }
 .settings-content input:not(.switch), .settings-content select, .settings-content textarea {
   border: 1px solid var(--control-line);
   border-radius: 12px;

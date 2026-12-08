@@ -13,10 +13,10 @@
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, ne, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { mapConcurrent } from "./concurrency";
-import { pushdeerConfigured, sendPushDeer } from "./pushdeer";
+import { normalizePushAddress, pushChannels, sendPush, type PushMessage } from "./notifications";
 import {
   DEFAULT_DECISION_ENDPOINT,
   DEFAULT_DECISION_MODEL,
@@ -140,13 +140,6 @@ const PER_SOURCE_CAP = 40;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const FETCH_CONCURRENCY = 3;
 
-// ---------- 息知微信推送（服务端 only，Key 永不下发前端） ----------
-// Key 只存服务端 app_settings 表（key=xizhi_key），永不写死进源码、
-// 永不下发前端；任何接口返回都不包含 Key 或完整推送端点。
-// 表内无 Key 时返回空字符串、推送跳过（fail closed）；新部署时把各自的
-// Key 写入该表即可（见导出包 README 的配置说明）。
-const XIZHI_KEY_SETTING = "xizhi_key";
-
 // ---------- 推送价值过滤 ----------
 // 本轮新增不一股脑全推：按标题（+简介）算价值分，只推达标的。
 // 各来源需价值分 ≥2 且未命中硬排除（交易/讨论/水帖）。
@@ -223,11 +216,10 @@ const PUSH_HARD_EXCLUDES = [
 const PUSH_SOFT_PENALTIES = ["为什么", "为啥", "有人", "怎么"] as const;
 
 interface PushCandidate {
-  id?: number;
+  id: number;
   title: string;
   summary: string;
   source: string;
-  sourceKey: string;
   link: string;
   publishedAt: number | null;
   category: string;
@@ -269,7 +261,7 @@ const PUSH_MIN_AI_SCORE = 0.3;
 // 按分数高→低、同分按发布时间新→旧，最多 PUSH_MAX_ITEMS 条。
 function selectPushDeals(
   candidates: PushCandidate[],
-): { picked: PushCandidate[]; eligibleCount: number } {
+): PushCandidate[] {
   const scored: { c: PushCandidate; score: number }[] = [];
   for (const c of candidates) {
     if (NON_DEAL_CATEGORIES.has(c.category)) continue;
@@ -293,32 +285,7 @@ function selectPushDeals(
     seenTitles.add(k);
     return true;
   });
-  return {
-    picked: unique.slice(0, PUSH_MAX_ITEMS).map((s) => s.c),
-    eligibleCount: scored.length,
-  };
-}
-
-// Markdown 推送正文（已在用户手机双路实测：息知会把 Markdown 链接渲染成
-// 可点击链接；HTML 会露标签、纯文本裸链接点不了，都弃用）。
-// 每条一个段落块：第 1 行「[来源 · 标题](链接)」标题即链接；其后空一行接
-// 第 2 段（简介截断 80 字 + 类别/到期，有才写）；条目间空一行分段
-// （Markdown 单换行会被合并，必须空行）；结尾一行汇总。
-
-// 标题里的半角 [ ] ( ) 会破坏 Markdown 链接语法，替换为全角保证链接不破；
-// 链接里的括号/空白做百分号转义兜底。
-function escapeMdLinkText(s: string): string {
-  return s
-    .replace(/\s+/g, " ")
-    .replace(/\[/g, "［")
-    .replace(/\]/g, "］")
-    .replace(/\(/g, "（")
-    .replace(/\)/g, "）")
-    .trim();
-}
-
-function escapeMdLinkUrl(u: string): string {
-  return u.replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\s/g, "%20");
+  return unique.slice(0, PUSH_MAX_ITEMS).map((s) => s.c);
 }
 
 // AI 价值分醒目展示：「🔥 82 分 · 高价值 ▰▰▰▰▰▰▰▰▱▱」作为每条的第一行。
@@ -340,16 +307,13 @@ function scoreBar(pts: number): string {
 }
 
 function buildScoreLine(d: PushCandidate): string {
-  if (d.aiScore == null) return "📋 **规则筛选**（暂无 AI 分）";
+  if (d.aiScore == null) return "📋 规则筛选（暂无 AI 分）";
   const pts = aiDisplayScore(d.aiScore);
   const t = aiTier(d.aiScore);
-  return `${t.icon} **AI ${pts} 分 · ${t.label}**　${scoreBar(pts)}`;
+  return `${t.icon} AI ${pts} 分 · ${t.label}　${scoreBar(pts)}`;
 }
 
-function buildPushBlock(d: PushCandidate, index?: number): string {
-  const lines: string[] = [];
-  lines.push(`${index != null ? `**${index}.** ` : ""}${buildScoreLine(d)}`);
-  lines.push(`[${escapeMdLinkText(d.title)}](${escapeMdLinkUrl(d.link)})`);
+function buildPushItem(d: PushCandidate): PushMessage["items"][number] {
   const meta: string[] = [d.source, d.category];
   if (d.publishedAt != null) {
     const bj = new Date(d.publishedAt + 8 * 3600 * 1000);
@@ -361,20 +325,13 @@ function buildPushBlock(d: PushCandidate, index?: number): string {
     const dt = new Date(d.expiresAt + 8 * 3600 * 1000);
     meta.push(`⏰ ${dt.getUTCMonth() + 1}/${dt.getUTCDate()} 到期`);
   }
-  lines.push(meta.join(" · "));
+  const details = [buildScoreLine(d), meta.join(" · ")];
   const summary = d.summary.trim();
-  if (summary) lines.push(`> ${truncate(summary.replace(/\s+/g, " "), 80)}`);
-  // Markdown 单换行会被合并，段落之间必须空行
-  return lines.join("\n\n");
+  if (summary) details.push(truncate(summary.replace(/\s+/g, " "), 80));
+  return { title: d.title.replace(/\s+/g, " ").trim(), link: d.link, details };
 }
 
-function buildPushContent(picked: PushCandidate[], totalNew: number): string {
-  const body = picked.map((d, i) => buildPushBlock(d, i + 1)).join("\n\n---\n\n");
-  const footer = `……本轮共新增 ${totalNew} 条，打开页面查看全部优惠`;
-  return body ? `${body}\n\n${footer}` : footer;
-}
-
-// 推送标题会显示在微信通知栏：直接带上最值得看的那条，点开前就知道是什么。
+// 通知标题带上排序最靠前的优惠。
 function buildPushTitle(picked: PushCandidate[]): string {
   const top = picked[0];
   if (!top) return "每日优惠情报";
@@ -424,23 +381,24 @@ async function loadPushCandidates(ctx: Ctx, now: number): Promise<PushCandidate[
         isNull(schema.deals.pushedAt),
         eq(schema.deals.claimed, 0),
         gte(schema.deals.firstSeenAt, now - PUSH_WINDOW_MS),
+        sql`(${schema.deals.expiresAt} IS NULL OR ${schema.deals.expiresAt} > ${now})`,
       ),
     );
-  return rows
-    .filter((d) => d.expiresAt == null || d.expiresAt > now) // 已过期的不推
-    .filter((d) => !off.has(sourceKeyFromSourceName(d.source))) // 用户关闭推送的来源
-    .map((d) => ({
-      id: d.id,
-      title: d.title,
-      summary: d.summary,
-      source: d.source,
-      sourceKey: sourceKeyFromSourceName(d.source),
-      link: d.link,
-      publishedAt: d.publishedAt,
-      category: effectiveCategory(d),
-      expiresAt: d.expiresAt,
-      aiScore: d.aiScore,
-    }));
+  return rows.filter(d => !off.has(sourceKeyFromSourceName(d.source))).map(toPushCandidate);
+}
+
+function toPushCandidate(d: typeof schema.deals.$inferSelect): PushCandidate {
+  return {
+    id: d.id,
+    title: d.title,
+    summary: d.summary,
+    source: d.source,
+    link: d.link,
+    publishedAt: d.publishedAt,
+    category: effectiveCategory(d),
+    expiresAt: d.expiresAt,
+    aiScore: d.aiScore,
+  };
 }
 
 async function setAppSetting(ctx: Ctx, key: string, value: string): Promise<void> {
@@ -451,126 +409,39 @@ async function setAppSetting(ctx: Ctx, key: string, value: string): Promise<void
     .onConflictDoUpdate({ target: schema.appSettings.key, set: { value } });
 }
 
-async function getXizhiKey(ctx: Ctx): Promise<string> {
+async function pushPendingDeals(ctx: Ctx, newCount: number): Promise<void> {
   const db = ctx.db<typeof schema>();
-  try {
-    const rows = await db
-      .select()
-      .from(schema.appSettings)
-      .where(eq(schema.appSettings.key, XIZHI_KEY_SETTING));
-    const existing = rows[0]?.value?.trim();
-    if (existing) return existing;
-    return "";
-  } catch {
-    return "";
-  }
-}
+  const now = Date.now();
+  const targets = await db.select().from(schema.pushTargets);
+  if (targets.length === 0 || await inQuietHours(ctx, now)) return;
+  const candidates = await loadPushCandidates(ctx, now);
+  if (candidates.length === 0) return;
+  const deliveries = await db.select({ targetId: schema.pushDeliveries.targetId, dealId: schema.pushDeliveries.dealId })
+    .from(schema.pushDeliveries)
+    .innerJoin(schema.deals, eq(schema.pushDeliveries.dealId, schema.deals.id))
+    .where(gte(schema.deals.firstSeenAt, now - PUSH_WINDOW_MS));
+  const delivered = new Set(deliveries.map(row => `${row.targetId}:${row.dealId}`));
 
-async function recordPushResult(ctx: Ctx, ok: boolean, message: string): Promise<void> {
-  try {
-    await setAppSetting(ctx, "xizhi_last_push_at", String(Date.now()));
-    await setAppSetting(ctx, "xizhi_last_push_ok", ok ? "1" : "0");
-    await setAppSetting(ctx, "xizhi_last_push_msg", message.slice(0, 300));
-  } catch {
-    // 记录失败不影响主流程
-  }
-}
-
-type XizhiResult = { ok: boolean; message: string };
-
-function parseXizhiBody(text: string): XizhiResult {
-  try {
-    const j = JSON.parse(text) as { code?: unknown; msg?: unknown };
-    const code = typeof j.code === "number" ? j.code : Number(j.code);
-    const msg = typeof j.msg === "string" ? j.msg : "";
-    if (code === 200) return { ok: true, message: msg || "推送成功" };
-    return { ok: false, message: msg || `推送接口返回 code=${String(j.code)}` };
-  } catch {
-    return { ok: false, message: "推送接口返回非 JSON 内容" };
-  }
-}
-
-async function sendXizhiPush(ctx: Ctx, title: string, content: string): Promise<XizhiResult> {
-  if (pushdeerConfigured()) {
-    const result = await sendPushDeer(title, content);
-    await recordPushResult(ctx, result.ok, result.message);
-    return result;
-  }
-  const key = await getXizhiKey(ctx);
-  if (!key) {
-    const result: XizhiResult = {
-      ok: false,
-      message: "未配置推送：在页面设置中填写息知 Key，或配置自建 PushDeer",
-    };
-    console.error(`[xizhi] push skipped: ${result.message}`);
-    await recordPushResult(ctx, false, result.message);
-    return result;
-  }
-  const endpoint = `https://xizhi.qqoq.net/${key}.send`;
-  // 优先 POST form-urlencoded
-  let postNetworkError: Error | null = null;
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
-    try {
-      const body = new URLSearchParams({ title, content });
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA },
-        body: body.toString(),
-        signal: ctrl.signal,
-      });
-      const text = await res.text();
-      const parsed = parseXizhiBody(text);
-      if (!res.ok && !parsed.ok) {
-        const result = { ok: false, message: parsed.message || `HTTP ${res.status}` };
-        console.error(`[xizhi] push failed: ${result.message}`);
-        await recordPushResult(ctx, false, result.message);
-        return result;
-      }
-      if (parsed.ok) {
-        console.log(`[xizhi] push ok: ${title}`);
-      } else {
-        console.error(`[xizhi] push failed: ${parsed.message}`);
-      }
-      await recordPushResult(ctx, parsed.ok, parsed.message);
-      return parsed;
-    } finally {
-      clearTimeout(timer);
+  await mapConcurrent(targets, 3, async target => {
+    const picked = selectPushDeals(candidates.filter(deal => !delivered.has(`${target.id}:${deal.id}`)));
+    if (picked.length === 0) return;
+    const result = await sendPush(target, {
+      title: buildPushTitle(picked),
+      items: picked.map(buildPushItem),
+      footer: `本轮新增 ${newCount} 条，打开页面查看全部优惠`,
+    });
+    if (!result.ok) {
+      console.error(`[push] 接收端 ${target.id} ${result.message}`);
+      return;
     }
-  } catch (e) {
-    postNetworkError = e instanceof Error ? e : new Error(String(e));
-    console.error(`[xizhi] POST network error, retrying with GET: ${postNetworkError.message}`);
-  }
-  // 网络失败时用 GET 重试一次
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
     try {
-      const qs = new URLSearchParams({ title, content });
-      const res = await fetch(`${endpoint}?${qs.toString()}`, {
-        method: "GET",
-        headers: { "User-Agent": UA },
-        signal: ctrl.signal,
-      });
-      const text = await res.text();
-      const parsed = parseXizhiBody(text);
-      if (parsed.ok) {
-        console.log(`[xizhi] push ok via GET retry: ${title}`);
-      } else {
-        console.error(`[xizhi] push failed via GET retry: ${parsed.message}`);
-      }
-      await recordPushResult(ctx, parsed.ok, parsed.message);
-      return parsed;
-    } finally {
-      clearTimeout(timer);
+      await db.insert(schema.pushDeliveries)
+        .values(picked.map(deal => ({ targetId: target.id, dealId: deal.id })))
+        .onConflictDoNothing();
+    } catch {
+      console.error(`[push] 接收端 ${target.id} 的投递结果保存失败`);
     }
-  } catch (e) {
-    const message = `推送网络失败：${e instanceof Error ? e.message : String(e)}${postNetworkError ? `（POST：${postNetworkError.message}）` : ""}`;
-    console.error(`[xizhi] ${message}`);
-    await recordPushResult(ctx, false, message);
-    return { ok: false, message };
-  }
+  });
 }
 
 // 失败重试：限流（429）、服务端错误（5xx）、超时/网络错误最多再试 2 次，间隔 3s、8s。
@@ -1414,10 +1285,9 @@ type Dashboard = z.infer<typeof dashboardResponse>;
 const setDealStateResponse = z.object({ ok: z.literal(true) });
 
 const keyStatus = z.object({ set: z.boolean(), tail: z.string(), fromEnv: z.boolean() });
+const pushTargetShape = z.object({ id: z.number(), channel: z.enum(pushChannels), name: z.string() });
 const settingsResponse = z.object({
-  pushProvider: z.enum(["pushdeer", "xizhi", "none"]),
-  pushdeer: keyStatus,
-  xizhi: keyStatus,
+  pushTargets: z.array(pushTargetShape),
   openrouter: keyStatus,
   decision: keyStatus,
   jina: keyStatus,
@@ -1432,7 +1302,11 @@ const settingsResponse = z.object({
 
 async function readSettings(ctx: Ctx): Promise<z.infer<typeof settingsResponse>> {
   const db = ctx.db<typeof schema>();
-  const rows = await db.select().from(schema.appSettings);
+  const [rows, pushTargets] = await Promise.all([
+    db.select().from(schema.appSettings),
+    db.select({ id: schema.pushTargets.id, channel: schema.pushTargets.channel, name: schema.pushTargets.name })
+      .from(schema.pushTargets).orderBy(schema.pushTargets.id),
+  ]);
   const map = new Map(rows.map((r) => [r.key, (r.value ?? "").trim()]));
   const envManaged = new Set((map.get("env_managed") ?? "").split(",").filter(Boolean));
   const st = (k: string) => {
@@ -1440,9 +1314,7 @@ async function readSettings(ctx: Ctx): Promise<z.infer<typeof settingsResponse>>
     return { set: v !== "", tail: v.length > 8 ? v.slice(-4) : "", fromEnv: envManaged.has(k) };
   };
   return {
-    pushProvider: pushdeerConfigured() ? "pushdeer" : map.get(XIZHI_KEY_SETTING) ? "xizhi" : "none",
-    pushdeer: { set: Boolean(process.env.PUSHDEER_KEY?.trim()), tail: (process.env.PUSHDEER_KEY?.trim().length ?? 0) > 8 ? process.env.PUSHDEER_KEY!.trim().slice(-4) : "", fromEnv: pushdeerConfigured() },
-    xizhi: st(XIZHI_KEY_SETTING),
+    pushTargets,
     openrouter: st("openrouter_key"),
     decision: st("decision_key"),
     jina: st("jina_key"),
@@ -1455,7 +1327,8 @@ async function readSettings(ctx: Ctx): Promise<z.infer<typeof settingsResponse>>
   };
 }
 
-const testPushResponse = z.object({ ok: z.boolean(), message: z.string() });
+const pushActionResponse = z.object({ ok: z.boolean(), message: z.string() });
+const pushTargetRequest = z.object({ id: z.number().int().positive() });
 
 async function buildDashboard(ctx: Ctx): Promise<Dashboard> {
   const db = ctx.db<typeof schema>();
@@ -1625,7 +1498,6 @@ export const Actions = {
       const existingLinks = new Set(existing.map((r) => r.link));
       let newCount = 0;
       let okSources = 0;
-      const newDeals: PushCandidate[] = [];
 
       for (const r of results) {
         const ok = r.error == null;
@@ -1668,16 +1540,6 @@ export const Actions = {
             // 已超过 7 天保留期的旧条目不入库，也不计入本轮新增。
             if (r.source.kind !== "watch" && (item.publishedAt ?? startedAt) < startedAt - SEVEN_DAYS_MS) continue;
             newCount += 1;
-            newDeals.push({
-              title: item.title,
-              summary: item.summary,
-              source: r.source.name,
-              sourceKey: r.source.key,
-              link: item.link,
-              publishedAt: item.publishedAt,
-              category: item.category,
-              expiresAt: item.expiresAt,
-            });
             await db.insert(schema.deals).values({
               link: item.link,
               title: item.title,
@@ -1719,6 +1581,18 @@ export const Actions = {
         .from(schema.deals);
       const totalCount = totalRows[0]?.n ?? 0;
 
+      // 先评分，再按各接收端的投递记录筛选待发送优惠。
+      try {
+        await scorePendingDeals(ctx);
+      } catch (e) {
+        console.error(`[ai] scoring failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
+        await pushPendingDeals(ctx, newCount);
+      } catch {
+        console.error("[push] 自动推送处理失败");
+      }
+
       await db
         .update(schema.fetchRuns)
         .set({
@@ -1729,64 +1603,6 @@ export const Actions = {
           totalSources: activeSources.length,
         })
         .where(eq(schema.fetchRuns.id, runRow.id));
-
-      // 息知微信推送：本轮新增先过价值过滤，只推达标的（Markdown 格式，
-      // 标题即链接可点击；HTML 露标签、纯文本裸链接不可点，均已弃用）。
-      // 0 条达标就不推；推送失败只记日志/设置表，不影响刷新结果。
-      // AI 价值评分：先给待评分条目打分（本轮新增优先也在其中），再把分数带进推送筛选。
-      try {
-        await scorePendingDeals(ctx);
-        if (newDeals.length > 0) {
-          const scoredRows = await db
-            .select({ link: schema.deals.link, aiScore: schema.deals.aiScore })
-            .from(schema.deals);
-          const byLink = new Map(scoredRows.map((r) => [r.link, r.aiScore]));
-          for (const d of newDeals) d.aiScore = byLink.get(d.link) ?? null;
-        }
-      } catch (e) {
-        console.error(`[ai] scoring failed: ${e instanceof Error ? e.message : String(e)}`);
-      }
-
-      try {
-        const pushNow = Date.now();
-        const candidates = await loadPushCandidates(ctx, pushNow);
-        const { picked, eligibleCount } = selectPushDeals(candidates);
-        const quiet = await inQuietHours(ctx, pushNow);
-        console.log(
-          `[xizhi] push filter: new=${newCount} pending=${candidates.length} eligible=${eligibleCount} picked=${picked.length}${quiet ? " (quiet hours, deferred)" : ""}`,
-        );
-        try {
-          await setAppSetting(ctx, "xizhi_last_round_new", String(newCount));
-          await setAppSetting(ctx, "xizhi_last_round_eligible", String(eligibleCount));
-          await setAppSetting(ctx, "xizhi_last_round_pushed", picked.length > 0 ? "1" : "0");
-        } catch {
-          // 记录失败不影响主流程
-        }
-        if (picked.length > 0 && quiet) {
-          console.log("[xizhi] refresh push deferred: quiet hours");
-        } else if (picked.length > 0) {
-          const result = await sendXizhiPush(ctx, buildPushTitle(picked), buildPushContent(picked, newCount));
-          if (result.ok) {
-            const ids = picked.map((p) => p.id).filter((x): x is number => x != null);
-            if (ids.length > 0) {
-              await db.update(schema.deals).set({ pushedAt: pushNow }).where(inArray(schema.deals.id, ids));
-            }
-          } else {
-            console.error(`[xizhi] refresh push not sent (will retry next round): ${result.message}`);
-          }
-        } else {
-          console.log("[xizhi] refresh push skipped: no deal passed the value filter");
-        }
-      } catch (e) {
-        console.error(
-          `[xizhi] refresh push exception (ignored): ${e instanceof Error ? e.message : String(e)}`,
-        );
-        try {
-          await recordPushResult(ctx, false, e instanceof Error ? e.message : String(e));
-        } catch {
-          // ignore
-        }
-      }
 
       ctx.invalidateQueries();
       return buildDashboard(ctx);
@@ -1814,7 +1630,7 @@ export const Actions = {
   }),
 
   setPushSource: defineAction({
-    description: "设置某个来源的优惠是否参与微信推送（不影响抓取与页面展示）。",
+    description: "设置某个来源的优惠是否参与自动推送。",
     request: z.object({ key: z.string().min(1), enabled: z.boolean() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
@@ -1840,7 +1656,6 @@ export const Actions = {
   saveSettings: defineAction({
     description: "在页面上保存密钥/推送设置。字段不传 = 不改，传空字符串 = 清除。",
     request: z.object({
-      xizhiKey: z.string().max(300).optional(),
       openrouterKey: z.string().max(300).optional(),
       decisionKey: z.string().max(300).optional(),
       decisionEndpoint: z.string().max(300).optional(),
@@ -1857,13 +1672,6 @@ export const Actions = {
       const clean = (v: string) => v.trim().replace(/^Bearer\s+/i, "").replace(/^["']|["']$/g, "").trim();
       const writes: [string, string][] = [];
       let error: string | null = null;
-      if (args.xizhiKey !== undefined) {
-        // 允许直接粘完整推送地址，自动提取 Key
-        const v = clean(args.xizhiKey);
-        const m = v.match(/(XZ[0-9a-zA-Z]+)/i);
-        if (v && !m) error = "息知 Key 格式不对：应为 XZ 开头，或粘贴完整推送地址";
-        else writes.push([XIZHI_KEY_SETTING, m?.[1] ?? ""]);
-      }
       if (args.openrouterKey !== undefined) {
         const v = clean(args.openrouterKey);
         if (v && !v.startsWith("sk-or-")) error = "OpenRouter Key 格式不对：应为 sk-or- 开头";
@@ -1952,55 +1760,62 @@ export const Actions = {
     },
   }),
 
-  sendTestPush: defineAction({
-    description: "通过当前配置的 PushDeer 或息知发送测试推送，不返回任何密钥信息。",
-    request: z.object({}),
-    response: testPushResponse,
-    async handler(ctx): Promise<z.infer<typeof testPushResponse>> {
-      try {
-        // 测试推送用与正式推送相同的 Markdown 格式：取当前达标清单前 2 条
-        // 拼样例；没有达标条目时用一条固定示例（链接指向 LINUX DO 首页，
-        // 真实可用），保证样例里的链接永远点得开。
-        const db = ctx.db<typeof schema>();
-        const rows = await db
-          .select()
-          .from(schema.deals)
-          .orderBy(desc(schema.deals.firstSeenAt))
-          .limit(60);
-        const off = await getPushSourcesOff(ctx);
-        const candidates: PushCandidate[] = rows
-          .filter((d) => !off.has(sourceKeyFromSourceName(d.source)))
-          .map((d) => ({
-          title: d.title,
-          summary: d.summary,
-          source: d.source,
-          sourceKey: sourceKeyFromSourceName(d.source),
-          link: d.link,
-          publishedAt: d.publishedAt,
-          category: effectiveCategory(d),
-          expiresAt: d.expiresAt,
-          aiScore: d.aiScore,
-        }));
-        const { picked } = selectPushDeals(candidates);
-        const sampleDeals = picked.slice(0, 2);
-        const content =
-          sampleDeals.length > 0
-            ? `${sampleDeals.map((d, i) => buildPushBlock(d, i + 1)).join("\n\n---\n\n")}\n\n（测试推送：当前达标前 2 条，标题可点击）`
-            : "[LINUX DO 福利羊毛 · LINUX DO 首页](https://linux.do/)\n\n（测试推送：当前暂无达标条目，这是固定格式样例，标题可点击）";
-        const result = await sendXizhiPush(
-          ctx,
-          sampleDeals.length > 0 ? `[测试] ${buildPushTitle(sampleDeals)}` : "每日优惠情报 · 测试推送",
-          content,
-        );
+  addPushTarget: defineAction({
+    description: "添加飞书机器人或 Bark 接收端。",
+    request: z.object({
+      channel: z.enum(pushChannels),
+      name: z.string().trim().min(1).max(60),
+      address: z.string().max(500),
+      secret: z.string().trim().max(300).optional(),
+    }),
+    response: pushActionResponse,
+    async handler(ctx, args) {
+      const address = normalizePushAddress(args.channel, args.address);
+      if (!address) {
         return {
-          ok: result.ok,
-          message: result.ok ? "推送成功" : `推送失败：${result.message}`,
+          ok: false,
+          message: args.channel === "feishu" ? "请粘贴飞书自定义机器人的完整 Webhook 地址" : "请填写以设备密钥结尾的 Bark 推送地址",
         };
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        console.error(`[xizhi] test push exception: ${message}`);
-        return { ok: false, message: `推送失败：${message}` };
       }
+      const db = ctx.db<typeof schema>();
+      try {
+        const inserted = await db.insert(schema.pushTargets)
+          .values({ channel: args.channel, name: args.name, address, secret: args.channel === "feishu" ? args.secret ?? "" : "" })
+          .onConflictDoNothing()
+          .returning({ id: schema.pushTargets.id });
+        if (!inserted.length) return { ok: false, message: "此推送地址已添加" };
+      } catch {
+        return { ok: false, message: "保存接收端失败" };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, message: "已添加接收端" };
+    },
+  }),
+
+  removePushTarget: defineAction({
+    description: "移除一个推送接收端。",
+    request: pushTargetRequest,
+    response: pushActionResponse,
+    async handler(ctx, { id }) {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.pushTargets).where(eq(schema.pushTargets.id, id));
+      ctx.invalidateQueries();
+      return { ok: true, message: "已移除接收端" };
+    },
+  }),
+
+  sendTestPush: defineAction({
+    description: "向指定接收端发送一条测试推送。",
+    request: pushTargetRequest,
+    response: pushActionResponse,
+    async handler(ctx, { id }) {
+      const db = ctx.db<typeof schema>();
+      const [target] = await db.select().from(schema.pushTargets).where(eq(schema.pushTargets.id, id));
+      if (!target) return { ok: false, message: "接收端不存在" };
+      return sendPush(target, {
+        title: "每日优惠情报 · 测试推送",
+        items: [{ title: "LINUX DO", link: "https://linux.do/", details: ["点击查看示例链接"] }],
+      });
     },
   }),
 } satisfies ActionsModule;

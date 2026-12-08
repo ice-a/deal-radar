@@ -10,11 +10,11 @@ test("legacy import preserves saved and cleared settings across restarts", () =>
     const value = (key: string) => (db.query("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | null)?.value;
     expect(value("openrouter_key")).toBe("sk-or-old-key");
     expect(value("jina_key")).toBeUndefined();
+    expect(value("xizhi_key")).toBeUndefined();
     db.run("UPDATE app_settings SET value = '' WHERE key = 'openrouter_key'");
-    db.run("UPDATE app_settings SET value = 'XZchanged' WHERE key = 'xizhi_key'");
     importLegacySettings(db, { OPENROUTER_API_KEY: "sk-or-old-key", XIZHI_KEY: "XZexisting" });
     expect(value("openrouter_key")).toBe("");
-    expect(value("xizhi_key")).toBe("XZchanged");
+    expect(value("xizhi_key")).toBeUndefined();
     expect(value("env_managed")).toBe("");
   } finally { db.close(); }
 });

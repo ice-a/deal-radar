@@ -57,6 +57,13 @@
       "when": 1796745600000,
       "tag": "0008_watched_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796745600001,
+      "tag": "0009_push_targets",
+      "breakpoints": true
     }
   ]
 }
