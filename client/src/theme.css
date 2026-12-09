@@ -139,6 +139,9 @@ h1:focus, main:focus { outline: none; }
 }
 .app-navigation button:hover { background: var(--surface); color: var(--text); }
 .app-navigation button[aria-current="page"] { color: var(--accent); background: var(--accent-fill); font-weight: 700; }
+.navigation-link { display: flex; align-items: center; min-height: 46px; padding: 7px 11px; border-radius: 12px; color: var(--accent); background: var(--accent-fill); font-size: .9375rem; font-weight: 700; }
+.static-app .app-navigation { grid-template-columns: minmax(0, 1fr); }
+.static-app .deal-card { grid-template-columns: auto minmax(0, 1fr); }
 .navigation-count { margin-inline-start: auto; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .session-control { margin-top: auto; }
 .session-control .text-button { color: var(--muted); }
@@ -500,6 +503,7 @@ summary::-webkit-details-marker { display: none; }
     font-size: .75rem;
     text-align: center;
   }
+  .navigation-link { justify-content: center; min-height: 52px; padding: 5px 3px; border-radius: 23px; font-size: .75rem; text-align: center; }
   .navigation-count { display: none; }
   .main-content {
     padding: 24px max(var(--page-gutter), env(safe-area-inset-right)) var(--tab-space) max(var(--page-gutter), env(safe-area-inset-left));

@@ -1,10 +1,27 @@
 ﻿# Deal Radar · 每日优惠情报
 
-把分散在社区、软件站和游戏网站的优惠放在一起看。支持 11 个来源、搜索筛选、收藏和已领标记。可按需启用 AI 评分，以及飞书机器人和 Bark 通知。
+把社区、软件站和游戏网站的优惠聚合成一个可搜索、筛选和排序的静态页面。支持 11 个来源；GitHub Actions 定时抓取并将页面和最新 JSON 一起部署到 Pages。可选启用 AI 评分。
 
-界面采用系统字体、分组背景和蓝色主操作，跟随系统切换深色模式，支持手机布局、键盘操作和页面缩放。首页只保留「最新优惠 / 我的收藏」，原独立排行榜合并为「AI 价值优先」排序。
+界面跟随系统切换深色模式，支持手机布局和键盘操作。Pages 页面保留最新优惠、搜索、来源与类别筛选；有评分时可选择「AI 价值优先」排序。本地服务版另有收藏、已领标记和通知设置。
 
-## 快速开始
+## GitHub Pages 静态部署
+
+仓库自带 GitHub Actions 工作流，会在推送到 `main`、手动触发时部署到 GitHub Pages，并每 2 小时重新抓取优惠。页面和同目录的 `data.json` 一起发布；访问页面不需要运行本地服务或数据库。每次构建使用临时 SQLite 数据库，只发布最近 7 天、未到期的最多 300 条优惠。所有来源均失败时，工作流会停止，保留 Pages 上一次成功发布的内容。
+
+首次使用时，在仓库 **Settings → Pages → Build and deployment** 中将 **Source** 设为 **GitHub Actions**。可在 **Actions** 页面手动运行 `Build and deploy Deal Radar to Pages`。Actions 的 Pages 构建归档只保留 1 天，线上站点始终由最近一次成功部署替换。
+
+优惠采集无需配置密钥。若要减少 Jina 限流，可在 **Settings → Secrets and variables → Actions** 添加 `JINA_API_KEY`；若要启用 AI 评分，可添加 `OPENROUTER_API_KEY`。未添加时仍会部署，分类使用规则结果，AI 评分为空。
+
+本地生成完整静态站点：
+
+```bash
+bun install --frozen-lockfile
+bun run pages:build
+```
+
+生成结果位于 `site/`，可用任意静态 HTTP 服务预览。构建过程不读取现有 `data/` 数据库，不保存历史快照，也不会发送通知。来源短暂失败时，该来源的条目可能在本轮快照中缺席；Actions 定时任务也可能延迟。站点与 JSON 公开可访问，密钥仅在 Actions 采集步骤使用。
+
+## 本地运行（可选）
 
 安装 Bun ≥ 1.3，然后执行：
 
@@ -79,6 +96,7 @@ bun run start
 
 ```bash
 bun run dev         # 开发服务
+bun run pages:build # 采集优惠并构建 Pages 静态站点
 bun run typecheck   # 类型检查
 bun run test        # 回归检查
 bun run build       # 构建前后端

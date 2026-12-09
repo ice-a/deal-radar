@@ -1281,6 +1281,16 @@ const dashboardResponse = z.object({
 });
 
 type Dashboard = z.infer<typeof dashboardResponse>;
+const notificationSuppressedContexts = new WeakSet<Ctx>();
+
+export async function refreshDealsForStaticExport(ctx: Ctx): Promise<Dashboard> {
+  const exportCtx: Ctx = {
+    db: <S extends Record<string, unknown>>() => ctx.db<S>(),
+    invalidateQueries: () => ctx.invalidateQueries(),
+  };
+  notificationSuppressedContexts.add(exportCtx);
+  return Actions.refreshDeals.handler(exportCtx, {});
+}
 
 const setDealStateResponse = z.object({ ok: z.literal(true) });
 
@@ -1587,10 +1597,12 @@ export const Actions = {
       } catch (e) {
         console.error(`[ai] scoring failed: ${e instanceof Error ? e.message : String(e)}`);
       }
-      try {
-        await pushPendingDeals(ctx, newCount);
-      } catch {
-        console.error("[push] 自动推送处理失败");
+      if (!notificationSuppressedContexts.has(ctx)) {
+        try {
+          await pushPendingDeals(ctx, newCount);
+        } catch {
+          console.error("[push] 自动推送处理失败");
+        }
       }
 
       await db

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHmac } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { Actions } from "../server/src/actions";
+import { Actions, refreshDealsForStaticExport } from "../server/src/actions";
 import { makeCtx } from "../standalone/space-sdk/server";
 
 test("multiple Feishu and Bark recipients are managed and retried independently", async () => {
@@ -81,6 +81,42 @@ test("multiple Feishu and Bark recipients are managed and retried independently"
     expect((await Actions.removePushTarget.handler(ctx, { id: backup!.id })).ok).toBe(true);
     expect((await Actions.sendTestPush.handler(ctx, { id: backup!.id })).ok).toBe(false);
     expect(db.query("SELECT 1 FROM push_deliveries WHERE target_id = ?").get(backup!.id)).toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.close();
+  }
+});
+
+test("static refresh never sends push notifications even when targets exist", async () => {
+  const db = new Database(":memory:");
+  const originalFetch = globalThis.fetch;
+  try {
+    db.run("PRAGMA foreign_keys = ON");
+    for (const file of readdirSync("drizzle").filter(file => file.endsWith(".sql")).sort()) {
+      db.exec(readFileSync("drizzle/" + file, "utf8"));
+    }
+    const ctx = makeCtx(db);
+    const added = await Actions.addPushTarget.handler(ctx, {
+      channel: "bark",
+      name: "测试设备",
+      address: "https://api.day.app/static-export-test-device",
+    });
+    expect(added.ok).toBe(true);
+    const watched = "https://example.com/static-export";
+    await Actions.saveSettings.handler(ctx, { watchUrl: watched, quietHours: "off" });
+
+    const requests: Array<{ url: string; method: string }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, options?: RequestInit) => {
+      requests.push({ url: String(input), method: options?.method ?? "GET" });
+      if (String(input) === watched) {
+        return new Response("<html><head><title>静态部署优惠</title></head><body>免费领取</body></html>");
+      }
+      throw new Error("static export must not send notifications");
+    }) as typeof fetch;
+
+    const result = await refreshDealsForStaticExport(ctx);
+    expect(result.stats.okSources).toBe(1);
+    expect(requests).toEqual([{ url: watched, method: "GET" }]);
   } finally {
     globalThis.fetch = originalFetch;
     db.close();

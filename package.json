@@ -9,6 +9,9 @@
     "dev": "bun --hot standalone/server.ts",
     "test": "bun test tests",
     "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json && bun x tsc --noEmit -p standalone/tsconfig.json",
+    "pages:build": "bun run pages:client && bun run pages:refresh",
+    "pages:client": "bun ./client/build-pages.mjs",
+    "pages:refresh": "bun ./scripts/refresh-pages.ts",
     "build": "bun run build:server && bun run build:client",
     "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
     "build:client": "bun ./client/build.mjs"
