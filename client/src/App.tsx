@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { SessionButton } from "./SessionButton";
+import { FeedOverview } from "./FeedOverview";
 import appinnLogo from "./assets/appinn.jpg";
 import ghxiLogo from "./assets/ghxi.png";
 import iplaysoftLogo from "./assets/iplaysoft.png";
@@ -393,6 +394,7 @@ export function App() {
         <span className="brand-icon"><Icon name="radar" size={22}/></span>
         <span>Deal Radar</span>
       </a>
+      <p className="navigation-label">你的优惠空间</p>
       <nav className="app-navigation" aria-label="主导航">
         <button aria-current={page === "feed" ? "page" : undefined} onClick={() => navigate("feed")}>
           <Icon name={data?.stats.watchUrl ? "radar" : "tag"}/><span>{data?.stats.watchUrl ? "帖子监控" : "最新优惠"}</span>
@@ -405,13 +407,15 @@ export function App() {
           <Icon name="settings"/><span>设置</span>
         </button>
       </nav>
-      <div className="session-control"><SessionButton/></div>
+      <div className="sidebar-footer"><span className="sidebar-caption">发现好物，轻松一点。</span><div className="session-control"><SessionButton/></div></div>
     </header>
 
     <main id="main" className="main-content" tabIndex={-1}>
       <header className="page-heading">
         <div>
+          <p className="page-eyebrow">{page === "settings" ? "PREFERENCES" : watch ? "WATCHING" : page === "favorites" ? "YOUR COLLECTION" : "DISCOVER"}</p>
           <h1 ref={heading} tabIndex={-1}>{pageTitle}</h1>
+          {page === "settings" && <p className="page-description">按你的方式，发现和接收优惠。</p>}
           {page !== "settings" && lastUpdate != null && <p className="last-updated">
             <Icon name="clock" size={15}/>
             {watch ? "上次检查" : "上次更新"} {timeLabel(lastUpdate)}
@@ -424,6 +428,7 @@ export function App() {
         </button>}
       </header>
 
+      {page !== "settings" && !watch && data && <FeedOverview count={page === "favorites" ? favoriteCount : data.deals.filter(deal => !NON_DEALS.has(deal.category)).length} sources={data.stats.okSources} totalSources={data.stats.totalSources} favorites={page === "favorites"}/>}
       {page === "settings" ? <SettingsPage dashboard={data} onNotice={setNotice}/> : watch ?
         <div className="watch-content" aria-busy={refresh.isPending}>
           <WatchedTopic stats={watch} deal={watchedDeal} pending={toggle.isPending} onToggle={onToggle}/>
